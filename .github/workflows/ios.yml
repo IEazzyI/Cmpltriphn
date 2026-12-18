@@ -1,0 +1,79 @@
+name: NXForge iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'Licenses/**'
+permissions:
+  contents: read
+concurrency:
+  group: nxforge-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BASE: a6d86de480db9c74b8d2e8720078746ff44a9ba7
+  RUST: '1.100.0'
+  CARGO_INCREMENTAL: '0'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+  IPHONEOS_DEPLOYMENT_TARGET: '26.0'
+jobs:
+  device:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out pinned compiler sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Absenti/iBuilder
+          ref: ${{ env.BASE }}
+          path: .engine
+          persist-credentials: false
+      - name: Inspect SDK and verify engine release
+        id: sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          echo "build=$(xcodebuild -version | awk '/Build version/{print $3}')" >> "$GITHUB_OUTPUT"
+          test "$(git -C .engine rev-parse HEAD)" = "$BASE"
+          mkdir -p .work
+          cd .work
+          curl -fLSs --retry 3 -o base.ipa https://github.com/Absenti/iBuilder/releases/download/v0.2.6/iBuilder-0.2.6.ipa
+          echo 'c2d4105a338a1bc3cdd1d042bd3346a7054ffce13980da4a5690c91e1c89a057  base.ipa' | shasum -a 256 -c -
+          unzip -q base.ipa 'Payload/*.app/host-prebuilt.dylib' 'Payload/*.app/dm/*' 'Payload/*.app/Frameworks/RyujinxShaderBridge.framework/*' 'Payload/*.app/HyperBuild.plist'
+          ls -l Payload/*.app/
+          plutil -p Payload/*.app/HyperBuild.plist
+          unzip -Z1 base.ipa | grep -E '^Payload/[^/]+/[^/]+$' | head -100
+      - name: Restore device libraries
+        id: native
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .engine/build/shim/device
+            .engine/build/lib/iphoneos
+          key: ios-arm64-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-v1
+      - name: Compile ARM64 rewriter, Metal translator support and IPA exporter
+        if: steps.native.outputs.cache-hit != 'true'
+        shell: bash
+        working-directory: .engine
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios --no-self-update
+          export RUSTUP_TOOLCHAIN="$RUST"
+          cargo build --locked --release --target aarch64-apple-ios -p ibuilder-ffi --features real-stages &
+          rust=$!
+          bash scripts/fetch-deps.sh device --app-only
+          bash scripts/build-app.sh device
+          wait "$rust"
+          mkdir -p build/lib/iphoneos
+          cp target/aarch64-apple-ios/release/libibuilder_ffi.a build/lib/iphoneos/
+      - name: Verify compiler symbols
+        run: |
+          nm -gU --no-llvm-bc .engine/build/lib/iphoneos/libibuilder_ffi.a 2>/dev/null > .work/exports.txt
+          grep -E ' _ibuilder_(version|.*export.*|.*run.*)$' .work/exports.txt
+          ls -lh .engine/build/shim/device/
