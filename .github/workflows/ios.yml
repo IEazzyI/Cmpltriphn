@@ -56,8 +56,10 @@ jobs:
           path: |
             .engine/build/shim/device
             .engine/build/lib/iphoneos
-          key: nxforge-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-unsigned-v3
-          restore-keys: ios-arm64-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-v1
+          key: nxforge-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-lz4b-${{ hashFiles('Build/prepare.py', 'Build/*.rs', 'Build/*.patch') }}
+          restore-keys: |
+            nxforge-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-unsigned-v3
+            ios-arm64-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-v1
       - name: Build ARM64 game rewriter, shader support and standalone exporter
         if: steps.native.outputs.cache-hit != 'true'
         shell: bash
@@ -74,6 +76,7 @@ jobs:
             bash scripts/build-app.sh device
           fi
           wait "$rust"
+          cargo test --locked -p ibuilder-nup --lib lz4b::tests
           mkdir -p build/lib/iphoneos
           cp target/aarch64-apple-ios/release/libibuilder_ffi.a build/lib/iphoneos/
       - name: Verify compiler and export APIs

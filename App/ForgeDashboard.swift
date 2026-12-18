@@ -97,7 +97,7 @@ struct ForgeDashboard: View {
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
                 .disabled(loadingKeys || chain.running)
                 .accessibilityIdentifier("forge-import")
-            Text("NSP, XCI, NSZ или NUP. Можно выбрать обновление и DLC вместе с игрой.")
+            Text("NSP, XCI, NSZ или NUP (RAW, Zstd, LZ4B). Можно выбрать обновление и DLC вместе с игрой.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button { pickingKeys = true } label: {
@@ -261,7 +261,11 @@ private struct ForgeRunCard: View {
             } else if !chain.lastResult.isEmpty {
                 Text(LogRedactor.redact(chain.lastResult)).font(.footnote).textSelection(.enabled)
             }
-            if let last = chain.lines.last {
+            if !chain.running, let rc = chain.lastRC, rc != 0,
+               let detail = chain.lines.last(where: { $0.contains("FAILED:") || $0.contains("LZ4B:") }) {
+                Text(LogRedactor.redact(String(detail.suffix(400)))).font(.footnote)
+                    .foregroundStyle(.orange).textSelection(.enabled)
+            } else if let last = chain.lines.last {
                 Text(LogRedactor.redact(String(last.suffix(400)))).font(.caption.monospaced())
                     .foregroundStyle(.secondary).lineLimit(3)
             }
@@ -293,7 +297,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.2") {
+                Section("NXForgeGG 0.2.1") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")

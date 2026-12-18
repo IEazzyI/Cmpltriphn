@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 
 def replace_once(path, old, new):
@@ -20,6 +20,31 @@ def replace_once(path, old, new):
 
 
 def native(base):
+    crate = base/"crates/ibuilder-nup"
+    shutil.copyfile(ROOT/"Build/lz4b.rs", crate/"src/lz4b.rs")
+    replace_once(crate/"Cargo.toml", "[dependencies]", "[dependencies]\nlz4_flex.workspace = true")
+    lock = base/"Cargo.lock"
+    entry = lock.read_text().split('name = "ibuilder-nup"\n',1)[1].split(']',1)[0]
+    replace_once(lock, 'name = "ibuilder-nup"\n'+entry,
+                 'name = "ibuilder-nup"\n'+entry.replace(' "libc",', ' "libc",\n "lz4_flex",'))
+    replace_once(crate/"src/lib.rs", "mod nup;", "mod lz4b;\nmod nup;")
+    reader = crate/"src/nup.rs"
+    replace_once(reader, "(codec != 0 && codec != 1)", "codec > 2")
+    replace_once(reader, "this reads raw and zstd", "expected raw, zstd or LZ4B")
+    replace_once(reader, "0 raw, 1 zstd", "0 raw, 1 zstd, 2 LZ4B")
+    replace_once(reader, "    /// file `i`'s first", """    fn decode_extent(&self, f: FileRec, src: &mut dyn std::io::Read,
+        sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> std::result::Result<(),String> {
+        if f.codec == 2 {
+            crate::lz4b::decode(src, f.size, f.esz, sink)
+        } else {
+            self.backend.decode_frame(src, sink)
+        }
+    }
+
+    /// file `i`'s first""")
+    for prefix in ("let r = ", "let _ = "):
+        replace_once(reader, prefix+"self.backend.decode_frame(&mut src,", prefix+"self.decode_extent(f, &mut src,")
+
     shutil.copyfile(ROOT/"Build/unsigned.rs",base/"crates/ibuilder-export/src/unsigned.rs")
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/unsigned.patch")], cwd=base,check=True)
     # Keep games exported by a second installed compiler independent of NXForgeGG.
