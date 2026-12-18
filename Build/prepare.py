@@ -81,6 +81,10 @@ def ui(base):
                  'static let callbackScheme = "nxforge"')
     replace_once(app/"Engine/BackgroundTaskIDs.swift", 'bundleID ?? "dev.ibuilder.app"', f'bundleID ?? "{ID}"')
     # Preserve the underlying tab keys used by Siri, keyboard shortcuts and navigation.
+    lang = app/"Library/LanguageChoiceLogic.swift"
+    replace_once(lang, 'static let codes = ["fr", "en"', 'static let codes = ["ru", "fr", "en"')
+    replace_once(lang, '        return "en"\n    }\n\n    /// A shipped language',
+                 '        return "ru"\n    }\n\n    /// A shipped language')
     root = app/"App/RootView.swift"
     replace_once(root, "        return .library\n    }", "        return .build\n    }")
     replace_once(root, "private let tabs = RootView.Tab.allCases",

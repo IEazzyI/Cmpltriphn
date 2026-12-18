@@ -135,11 +135,22 @@ struct ForgeDashboard: View {
             }.disabled(loadingKeys || chain.running)
             if let why = DeviceCompat.blockReason {
                 Text(why).font(.footnote).foregroundStyle(.orange)
-            } else if !identity {
-                Text("Без P12 доступен экспорт IPA. Для запуска подпиши файл в своём установщике.")
-                    .font(.footnote).foregroundStyle(.secondary)
+            } else if let warning = signingHint {
+                Text(warning).font(.footnote).foregroundStyle(identity ? Color.orange : Color.secondary)
             }
         }.forgeCard()
+    }
+
+    private var signingHint: String? {
+        let check = CertTeamCheck.evaluate(identityPresent: identity, metadata: CertTeamCheck.loadMetadata())
+        switch check.health {
+        case .valid: return nil
+        case .missing: return "Без P12 доступен экспорт IPA. Для запуска подпиши файл в своём установщике."
+        case .expired: return "Срок действия P12 истёк. В настройках замени или убери сертификат перед сборкой."
+        case .wrongTeam: return "P12 и установленное приложение подписаны разными командами. Для запуска внутри NXForge выбери сертификат той же команды."
+        case .distribution: return "Сертификат для распространения подходит только для экспорта. Для запуска выбери отдельный IPA."
+        case .presentUnknown: return "Проверить команду P12 не удалось. Если запуск отклонён, экспортируй IPA и переподпиши его целиком."
+        }
     }
 
     @ViewBuilder private func games(_ rows: [ShelfItem]) -> some View {
