@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 
 
 def replace_once(path, old, new):
@@ -28,6 +28,25 @@ def native(base):
     replace_once(lock, 'name = "ibuilder-nup"\n'+entry,
                  'name = "ibuilder-nup"\n'+entry.replace(' "libc",', ' "libc",\n "lz4_flex",'))
     replace_once(crate/"src/lib.rs", "mod nup;", "mod lz4b;\nmod nup;")
+    shutil.copyfile(ROOT/"Build/nup_dlc.rs", crate/"src/nup_dlc.rs")
+    replace_once(crate/"src/lib.rs", "mod nup;", "mod nup_dlc;\nmod nup;")
+    replace_once(crate/"src/scan.rs",
+        "        if !(k.title_id > aoc_base && k.title_id - aoc_base <= 2000) {",
+        """        let decision = crate::nup_dlc::classify(application, aoc_base, k.title_id);
+        if decision == crate::nup_dlc::Decision::OtherEdition {
+            continue;
+        }
+        if decision == crate::nup_dlc::Decision::Reject {""")
+    replace_once(crate/"src/extract.rs", "    let sc = scan(&n, program)?;",
+        """    let sc = scan(&n, program)?;
+    for package in &n.packages {
+        if package.kind == crate::nup::ADDON &&
+            crate::nup_dlc::classify(sc.application, sc.aoc_base, package.title_id)
+                == crate::nup_dlc::Decision::OtherEdition {
+            opts.say(&format!("nup: DLC {:016X} пропущено: другая версия игры (база {:016X})",
+                              package.title_id, sc.application));
+        }
+    }""")
     reader = crate/"src/nup.rs"
     replace_once(reader, "(codec != 0 && codec != 1)", "codec > 2")
     replace_once(reader, "this reads raw and zstd", "expected raw, zstd or LZ4B")

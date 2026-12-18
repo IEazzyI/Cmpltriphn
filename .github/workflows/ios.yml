@@ -76,7 +76,7 @@ jobs:
             bash scripts/build-app.sh device
           fi
           wait "$rust"
-          cargo test --locked -p ibuilder-nup --lib lz4b::tests
+          cargo test --locked -p ibuilder-nup --lib -- lz4b::tests nup_dlc::tests
           mkdir -p build/lib/iphoneos
           cp target/aarch64-apple-ios/release/libibuilder_ffi.a build/lib/iphoneos/
       - name: Verify compiler and export APIs

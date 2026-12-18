@@ -261,6 +261,9 @@ private struct ForgeRunCard: View {
             } else if !chain.lastResult.isEmpty {
                 Text(LogRedactor.redact(chain.lastResult)).font(.footnote).textSelection(.enabled)
             }
+            if let skipped = chain.lines.last(where: { $0.contains("nup: DLC") && $0.contains("пропущено") }) {
+                Text(LogRedactor.redact(skipped)).font(.footnote).foregroundStyle(.orange)
+            }
             if !chain.running, let rc = chain.lastRC, rc != 0,
                let detail = chain.lines.last(where: { $0.contains("FAILED:") || $0.contains("LZ4B:") }) {
                 Text(LogRedactor.redact(String(detail.suffix(400)))).font(.footnote)
@@ -297,7 +300,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.2.1") {
+                Section("NXForgeGG 0.2.2") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")
