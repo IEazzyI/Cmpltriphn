@@ -1,4 +1,4 @@
-"""Bind NXForge's cache identity to the exact host from the SHA-pinned IPA."""
+"""Bind NXForgeGG's cache identity to the exact host from the SHA-pinned IPA."""
 import hashlib
 import plistlib
 import sys
@@ -18,7 +18,7 @@ def stamp(archive, app):
     print("Upstream build hash:", meta["host_sha256"], "Packaged host:", digest)
     meta["host_sha256"] = digest
     meta["framework_id"] = hashlib.sha256((digest + chain).encode()).hexdigest()[:16]
-    meta["app_build"] = "NXForge-" + meta["app_build"].rsplit("-", 1)[0] + "-" + digest[:8]
+    meta["app_build"] = "NXForgeGG-" + meta["app_build"].rsplit("-", 1)[0] + "-" + digest[:8]
     (app/"HyperBuild.plist").write_bytes(plistlib.dumps(meta))
 
 if __name__ == "__main__":

@@ -5,9 +5,7 @@ import os
 
 extension View {
     func forgeCard() -> some View {
-        self.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(red: 0.055, green: 0.096, blue: 0.147).opacity(0.8), in: .rect(cornerRadius: 23))
-            .overlay(RoundedRectangle(cornerRadius: 23).strokeBorder(.white.opacity(0.10)))
+        self.reactorPanel()
     }
 }
 
@@ -28,7 +26,6 @@ struct ForgeDashboard: View {
     @State private var keyFeedback: String?
     @State private var exportGame: GameEntry?
     @State private var rebuild: ShelfItem?
-    @State private var identity = ExportSettings.identityPresent
     @State private var showAbout = false
     @State private var filter = ""
 
@@ -64,9 +61,6 @@ struct ForgeDashboard: View {
         }
         .sheet(item: $exportGame) { game in ForgeExport(game: game).environmentObject(chain) }
         .sheet(isPresented: $showAbout) { ForgeAbout() }
-        .onReceive(NotificationCenter.default.publisher(for: .identityDidChange)) { _ in
-            identity = ExportSettings.identityPresent
-        }
         .fileImporter(isPresented: $pickingKeys, allowedContentTypes: [.data]) { selection in
             switch selection {
             case .success(let url): importKeys(url)
@@ -83,13 +77,9 @@ struct ForgeDashboard: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "square.3.layers.3d")
-                .font(.system(size: 27, weight: .bold))
-                .foregroundStyle(.cyan)
-                .frame(width: 49, height: 49)
-                .glassEffect(.regular.tint(.cyan.opacity(0.13)), in: .rect(cornerRadius: 16))
+            ReactorMark()
             VStack(alignment: .leading, spacing: 1) {
-                Text("NXForge").font(.system(size: 30, weight: .bold, design: .rounded)).tracking(-1)
+                Text("NXForgeGG").font(.system(size: 30, weight: .bold, design: .rounded)).tracking(-1)
                 Text("ARM64  /  METAL 4").font(.caption2.monospaced().weight(.semibold)).foregroundStyle(.secondary)
             }
             Spacer()
@@ -121,37 +111,13 @@ struct ForgeDashboard: View {
                 }.font(.subheadline.weight(.medium)).contentShape(Rectangle())
             }.disabled(loadingKeys || chain.running || IPAExport.isExporting)
             if let keyFeedback { Text(keyFeedback).font(.footnote) }
-            Button {
-                shelf.settingsPage = "cles"
-                shelf.requestedTab = "Réglages"
-            } label: {
-                HStack {
-                    Image(systemName: "signature")
-                    Text("Подпись")
-                    Spacer()
-                    Text(identity ? "Сертификат P12" : "При установке")
-                    Image(systemName: "chevron.right").font(.caption2)
-                }.font(.subheadline.weight(.medium)).contentShape(Rectangle())
-            }.disabled(loadingKeys || chain.running)
+            Label("Экспорт IPA без подписи", systemImage:"shippingbox").font(.subheadline).foregroundStyle(Theme.accent)
             if let why = DeviceCompat.blockReason {
                 Text(why).font(.footnote).foregroundStyle(.orange)
-            } else if let warning = signingHint {
-                Text(warning).font(.footnote).foregroundStyle(identity ? Color.orange : Color.secondary)
             }
         }.forgeCard()
     }
 
-    private var signingHint: String? {
-        let check = CertTeamCheck.evaluate(identityPresent: identity, metadata: CertTeamCheck.loadMetadata())
-        switch check.health {
-        case .valid: return nil
-        case .missing: return "Без P12 доступен экспорт IPA. Для запуска подпиши файл в своём установщике."
-        case .expired: return "Срок действия P12 истёк. В настройках замени или убери сертификат перед сборкой."
-        case .wrongTeam: return "P12 и установленное приложение подписаны разными командами. Для запуска внутри NXForge выбери сертификат той же команды."
-        case .distribution: return "Сертификат для распространения подходит только для экспорта. Для запуска выбери отдельный IPA."
-        case .presentUnknown: return "Проверить команду P12 не удалось. Если запуск отклонён, экспортируй IPA и переподпиши его целиком."
-        }
-    }
 
     @ViewBuilder private func games(_ rows: [ShelfItem]) -> some View {
         HStack {
@@ -179,8 +145,8 @@ struct ForgeDashboard: View {
                     Image(uiImage: image).resizable().scaledToFill().frame(width: 54, height: 54)
                         .clipShape(.rect(cornerRadius: 12))
                 } else {
-                    Image(systemName: "gamecontroller.fill").font(.title2).foregroundStyle(.cyan)
-                        .frame(width: 54, height: 54).background(.cyan.opacity(0.10), in: .rect(cornerRadius: 12))
+                    Image(systemName: "gamecontroller.fill").font(.title2).foregroundStyle(Theme.accent)
+                        .frame(width: 54, height: 54).background(Theme.accent.opacity(0.10), in: .rect(cornerRadius: 12))
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.name).font(.headline).lineLimit(2)
@@ -194,7 +160,7 @@ struct ForgeDashboard: View {
             }
             if let why = item.staleReason { Text(why).font(.footnote).foregroundStyle(.orange) }
             if item.state == .building {
-                Label("Идёт сборка", systemImage: "gearshape.2.fill").foregroundStyle(.cyan)
+                Label("Идёт сборка", systemImage: "gearshape.2.fill").foregroundStyle(Theme.accent)
             } else {
                 if hasFile && !ready {
                     Text("Добавь prod.keys со своей консоли.").font(.footnote).foregroundStyle(.orange)
@@ -247,7 +213,7 @@ struct ForgeDashboard: View {
                     keyFeedback = "Дождись завершения операции и повтори импорт."
                     return
                 }
-                try Engine.installProdKeys(bytes, reason: "NXForge")
+                try Engine.installProdKeys(bytes, reason: "NXForgeGG")
                 NotificationCenter.default.post(name: Engine.prodKeysDidChange, object: nil)
                 library.refresh()
                 keyFeedback = "Файл принят движком и сохранён на устройстве."
@@ -281,8 +247,8 @@ private struct ForgeRunCard: View {
             if chain.running {
                 let f = ForgeRules.fraction(chain.stageFraction)
                 if chain.stageCount > 0 {
-                    LabeledContent("Этап \(chain.stageIndex) из \(chain.stageCount)", value: f.formatted(.percent.precision(.fractionLength(0))))
-                    ProgressView(value: f)
+                    ReactorGauge(fraction:f, value:f.formatted(.percent.precision(.fractionLength(0))), caption:"Этап \(chain.stageIndex) из \(chain.stageCount)",large:true)
+                        .frame(maxWidth:.infinity)
                 } else { ProgressView() }
                 Text(chain.stageText).font(.footnote).foregroundStyle(.secondary)
                 HStack {
@@ -327,13 +293,13 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForge 0.1") {
+                Section("NXForgeGG 0.2") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
-                    Text("Готовые IPA находятся в папке NXForge → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
+                    Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")
                 }
                 Section("Исходники и лицензии") {
-                    Link("NXForge", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn")!)
+                    Link("NXForgeGG", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn")!)
                     Link("iBuilderNX · Absenti", destination: URL(string: "https://github.com/Absenti/iBuilder/tree/v0.2.6")!)
                     Link("Компоненты и авторы", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn/tree/main/Licenses")!)
                 }

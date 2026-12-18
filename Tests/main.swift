@@ -28,4 +28,4 @@ for size in [0,1,15,16,17,4096] {
     let result = try? ForgeRules.boundedRead(sample, limit: 16)
     precondition(result == ((1...16).contains(size) ? bytes : nil))
 }
-print("NXForge rules passed: archive receipts, image modes, progress, disk and input bounds")
+print("NXForgeGG rules passed: archive receipts, image modes, progress, disk and input bounds")

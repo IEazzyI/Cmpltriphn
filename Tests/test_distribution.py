@@ -18,7 +18,7 @@ class Verification(unittest.TestCase):
         path = Path(tmp.name)/"Test.ipa"
         items = {
             "Info.plist": plistlib.dumps(dict(
-                CFBundleDisplayName="NXForge", CFBundleIdentifier=ID, CFBundleExecutable="HyperCore",
+                CFBundleDisplayName="NXForgeGG", CFBundleIdentifier=ID, CFBundleExecutable="HyperCore",
                 CFBundleShortVersionString=VERSION, CFBundleURLTypes=[dict(CFBundleURLSchemes=["nxforge"])],
                 BGTaskSchedulerPermittedIdentifiers=[ID+".build.*"])),
             "HyperBuild.plist": plistlib.dumps(dict(
@@ -37,7 +37,7 @@ class Verification(unittest.TestCase):
         with zipfile.ZipFile(path, "w") as archive:
             for k, v in items.items():
                 if v is not None:
-                    archive.writestr("Payload/NXForge.app/"+k, v)
+                    archive.writestr("Payload/NXForgeGG.app/"+k, v)
         return path
 
     def test_host_provenance(self):

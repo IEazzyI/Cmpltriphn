@@ -13,7 +13,7 @@ def check(ok, message):
 
 
 def verify(path):
-    prefix = "Payload/NXForge.app/"
+    prefix = "Payload/NXForgeGG.app/"
     with zipfile.ZipFile(path) as z:
         check(z.testzip() is None, "IPA failed CRC validation")
         names = set(z.namelist())
@@ -26,7 +26,7 @@ def verify(path):
             check("ExportedGame" not in p.parts and "SlotGames" not in p.parts, f"Unexpected game: {name}")
         info = plistlib.loads(z.read(prefix+"Info.plist"))
         check((info["CFBundleIdentifier"], info["CFBundleDisplayName"], info["CFBundleShortVersionString"])
-              == (ID, "NXForge", VERSION), "Unexpected application identity")
+              == (ID, "NXForgeGG", VERSION), "Unexpected application identity")
         check(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"] == ["nxforge"], "Callback collision")
         check(all(i.startswith(ID+".") for i in info["BGTaskSchedulerPermittedIdentifiers"]), "Background IDs")
         for rel in (info["CFBundleExecutable"], "host-prebuilt.dylib",
@@ -39,7 +39,7 @@ def verify(path):
         count = sum(n.startswith(prefix+"dm/games/") and n.endswith("/game.tsv") for n in names)
         check(count > 0, "No game profiles")
         check(any(n.startswith(prefix+"dm/font/") and n.endswith(".ttf") for n in names), "Missing fonts")
-        print(f"Verified NXForge {VERSION}, {count} profiles, shader ABI {hb['shader_chain']}")
+        print(f"Verified NXForgeGG {VERSION}, {count} profiles, shader ABI {hb['shader_chain']}")
 
 
 if __name__ == "__main__":

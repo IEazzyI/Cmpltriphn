@@ -33,7 +33,7 @@ if ! xcodebuild -project "$SRC/ios-app/HyperCore.xcodeproj" \
 fi
 echo 'SwiftUI application linked'
 mkdir -p "$ROOT/dist" "$OUT/stage/Payload"
-APP="$OUT/stage/Payload/NXForge.app"
+APP="$OUT/stage/Payload/NXForgeGG.app"
 cp -R "$OUT/DerivedData/Build/Products/Release-iphoneos/HyperCore.app" "$APP"
 cp -R "$BASE_APP/dm" "$BASE_APP/host-prebuilt.dylib" "$BASE_APP/HyperBuild.plist" "$APP/"
 python3 Build/identity.py "$OUT/base.ipa" "$APP"
@@ -49,7 +49,7 @@ codesign --force --sign - --timestamp=none --entitlements \
     "$SRC/ios-app/HyperCore/Support/HyperCore.entitlements" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 bash "$SRC/scripts/check-no-spawn.sh" "$APP"
-(cd "$OUT/stage" && zip -qry "$ROOT/dist/NXForge.ipa" Payload)
-bash "$SRC/scripts/verify-ipa.sh" "$ROOT/dist/NXForge.ipa" device
-python3 Build/verify.py "$ROOT/dist/NXForge.ipa"
-(cd dist && shasum -a 256 NXForge.ipa | tee NXForge.ipa.sha256)
+(cd "$OUT/stage" && zip -qry "$ROOT/dist/NXForgeGG.ipa" Payload)
+bash "$SRC/scripts/verify-ipa.sh" "$ROOT/dist/NXForgeGG.ipa" device
+python3 Build/verify.py "$ROOT/dist/NXForgeGG.ipa"
+(cd dist && shasum -a 256 NXForgeGG.ipa | tee NXForgeGG.ipa.sha256)

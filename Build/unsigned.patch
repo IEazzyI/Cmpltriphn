@@ -1,0 +1,60 @@
+--- source/crates/ibuilder-export/src/lib.rs	2026-12-18 13:27:12.645300510 -0500
++++ edit/crates/ibuilder-export/src/lib.rs	2026-12-18 15:25:51.862184119 -0500
+@@ -1420,6 +1420,8 @@
+     }
+ }
+ 
++mod unsigned;
++
+ type SignedOutputs = (
+     Vec<(usize, PathBuf, String, String)>,
+     Option<Vec<u8>>,
+@@ -1605,35 +1607,8 @@
+     };
+     match signing {
+         Signing::Adhoc => {
+-            let opts = ibuilder_sign::SignOptions {
+-                shrink_linkedit: true,
+-            };
+-            let mut bind = ibuilder_sign::Binding::default();
+-            let resources;
+-            if *role == Role::Main {
+-                bind.main_binary = true;
+-                bind.entitlements = if plan.entitlements.is_empty() {
+-                    None
+-                } else {
+-                    Some(&plan.entitlements)
+-                };
+-                bind.info_plist = Some(&plan.info_plist);
+-                resources = build_seal(plan, staged, extra_seals, cancelled)?;
+-                bind.code_resources = Some(&resources);
+-                *seal_cache = Some(resources.clone());
+-                let info = ibuilder_sign::sign_file_bound(path, ident.as_deref(), &opts, &bind)
+-                    .map_err(|er| fail(er.to_string()))?;
+-                return Ok((
+-                    info.identifier,
+-                    "adhoc(ibuilder-sign, no certificate)".into(),
+-                ));
+-            }
+-            let info = ibuilder_sign::sign_file_bound(path, ident.as_deref(), &opts, &bind)
+-                .map_err(|er| fail(er.to_string()))?;
+-            Ok((
+-                info.identifier,
+-                "adhoc(ibuilder-sign, no certificate)".into(),
+-            ))
++            unsigned::prepare(path).map_err(|err| fail(err.to_string()))?;
++            Ok((ident.unwrap_or_else(|| plan.bundle_id.clone()), "unsigned".into()))
+         }
+         Signing::Identity(signer) => {
+             if *role == Role::Main {
+@@ -1848,8 +1823,8 @@
+     // what signs it, said in the manifest (the app's "Apps exportées" reads it back)
+     {
+         let mode = match signing {
+-            Signing::Adhoc => "adhoc",
+-            Signing::Identity(_) => "identity",
++            Signing::Adhoc => "unsigned",
++            Signing::Identity(_) => return Err(Error::Sign { file: plan.main_exe.clone(), why: "Unsigned export only".into() }),
+         };
+         let name = format!("{}{FOLDER}/manifest.tsv", plan.app_prefix);
+         if let Some(e) = plan.entries.iter_mut().find(|e| e.name == name)

@@ -1,0 +1,817 @@
+diff -ruN source/ios-app/HyperCore/App/HyperCoreApp.swift edit/ios-app/HyperCore/App/HyperCoreApp.swift
+--- source/ios-app/HyperCore/App/HyperCoreApp.swift	2026-12-18 13:26:00.530288894 -0500
++++ edit/ios-app/HyperCore/App/HyperCoreApp.swift	2026-12-18 15:25:17.980371472 -0500
+@@ -71,11 +71,6 @@
+                 .tint(Theme.tint)
+                 .task {
+                     library.refresh()
+-                    // installed through LiveContainer: reuse the certificate it signs with when none is imported yet (not in exported players)
+-                    if !ExportedGame.isPlayer {
+-                        SideStoreCertImport.onAutoImportLog = { RunJournal.app($0) }
+-                        SideStoreCertImport.shared.importFromLiveContainer(automatic: true)
+-                    }
+                     // `-geometrySelftest`: the A1 arithmetic on three drawables and the final 1:1
+                     // pass on the GPU, logged with `[mfxgeom]` and written to
+                     // Documents/.diag/mfx-geometry.txt.  No game, no layer, no boot needed.
+diff -ruN source/ios-app/HyperCore/App/RootView.swift edit/ios-app/HyperCore/App/RootView.swift
+--- source/ios-app/HyperCore/App/RootView.swift	2026-12-18 13:26:00.620742626 -0500
++++ edit/ios-app/HyperCore/App/RootView.swift	2026-12-18 15:25:17.981091371 -0500
+@@ -132,7 +132,6 @@
+         // delegate would also carry `options.openInPlace`, but taking over the scene breaks
+         // SwiftUI's own window setup; the Inbox path is the same signal and costs nothing.
+         .onOpenURL { url in
+-            if SideStoreCertImport.shared.handle(url: url) { return }
+             let inbox = url.standardizedFileURL.path.contains("/Documents/Inbox/")
+             IncomingFileRouter.shared.handle(url: url, openInPlace: !inbox)
+             library.refresh()
+diff -ruN source/ios-app/HyperCore/Library/ExportSheet.swift edit/ios-app/HyperCore/Library/ExportSheet.swift
+--- source/ios-app/HyperCore/Library/ExportSheet.swift	2026-12-18 13:26:01.140718647 -0500
++++ edit/ios-app/HyperCore/Library/ExportSheet.swift	2026-12-18 15:25:17.981723110 -0500
+@@ -255,127 +255,7 @@
+     // MARK: - Signature & Entitlements (Design 2)
+ 
+     private var signatureAndEntitlementsCard: some View {
+-        let palette = CoverPalette.forItem(name: game.name, iconData: game.icon)
+-        return VStack(alignment: .leading, spacing: 12) {
+-            SectionLabel(title: "Signature & Entitlements")
+-
+-            HStack(spacing: 8) {
+-                ForEach(ExportSettings.Signing.allCases) { mode in
+-                    let selected = signing == mode
+-                    let off = mode == .certificate && !identity
+-                    Button {
+-                        if !off { signing = mode }
+-                    } label: {
+-                        HStack(spacing: 8) {
+-                            Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+-                                .font(.system(size: 15, weight: .semibold))
+-                                .foregroundStyle(off ? Theme.dim : (selected ? palette.bright : Theme.muted))
+-                            VStack(alignment: .leading, spacing: 1) {
+-                                Text(mode == .adhoc ? "Ad hoc" : "Certificat .p12")
+-                                    .font(Theme.body(13, .semibold))
+-                                    .foregroundStyle(off ? Theme.dim : Theme.text)
+-                                Text(mode == .adhoc ? "LiveContainer / SideStore" : (identity ? "Signé avec ton .p12" : "Aucun .p12 importé"))
+-                                    .font(Theme.body(10))
+-                                    .foregroundStyle(Theme.dim)
+-                                    .lineLimit(1)
+-                            }
+-                            Spacer(minLength: 0)
+-                        }
+-                        .padding(10)
+-                        .background(
+-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+-                                .fill(selected ? palette.bright.opacity(0.12) : Theme.raised)
+-                                .overlay(
+-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+-                                        .strokeBorder(selected ? palette.bright.opacity(0.65) : Theme.line, lineWidth: 1)
+-                                )
+-                        )
+-                    }
+-                    .buttonStyle(.plain)
+-                    .accessibilityIdentifier("export-sheet-\(mode.rawValue)")
+-                }
+-            }
+-
+-            if signing == .adhoc {
+-                VStack(alignment: .leading, spacing: 8) {
+-                    HStack(spacing: 6) {
+-                        Text("Entitlements mémoire inclus")
+-                            .font(Theme.body(12, .semibold))
+-                            .foregroundStyle(Theme.muted)
+-                        InfoHintButton(
+-                            title: "Entitlements de l'IPA",
+-                            message: "Ces droits permettent à iOS d'allouer davantage de mémoire RAM au jeu (Increased Memory Limit, Extended Virtual Addressing, Debugging Memory Limit). En signature ad hoc, ils sont écrits dans l'exécutable ; LiveContainer ou un certificat développeur compatible peut ensuite les conserver."
+-                        )
+-                    }
+-
+-                    FlowLayout(spacing: 8) {
+-                        entitlementChip(
+-                            title: "Increased Memory",
+-                            on: $entitlements.increasedMemory
+-                        )
+-                        entitlementChip(
+-                            title: "Extended Virtual Addr",
+-                            on: $entitlements.extendedVirtualAddressing
+-                        )
+-                        entitlementChip(
+-                            title: "Debugging Memory",
+-                            on: $entitlements.debuggingMemory
+-                        )
+-                    }
+-                }
+-
+-                HStack(alignment: .top, spacing: 8) {
+-                    Image(systemName: "exclamationmark.triangle.fill")
+-                        .font(.system(size: 13, weight: .semibold))
+-                        .foregroundStyle(Theme.warn)
+-                        .padding(.top, 1)
+-                    Text("Si ton certificat ou compte Apple (compte gratuit, SideStore, AltStore) n'est pas compatible avec ces entitlements, l'installation ou le lancement de l'IPA échouera. Désactive-les en cas de refus.")
+-                        .font(Theme.body(11))
+-                        .foregroundStyle(Theme.warn)
+-                        .fixedSize(horizontal: false, vertical: true)
+-                }
+-                .padding(10)
+-                .frame(maxWidth: .infinity, alignment: .leading)
+-                .background(
+-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+-                        .fill(Theme.warn.opacity(0.12))
+-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warn.opacity(0.32), lineWidth: 1))
+-                )
+-            } else {
+-                Text("En signature .p12, les entitlements appliqués sont ceux de ton profil de provisionnement.")
+-                    .font(Theme.body(11))
+-                    .foregroundStyle(Theme.muted)
+-                    .fixedSize(horizontal: false, vertical: true)
+-            }
+-        }
+-        .padding(16)
+-        .background(
+-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+-                .fill(Theme.surface)
+-                .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.line))
+-        )
+-    }
+-
+-    private func entitlementChip(title: String, on: Binding<Bool>) -> some View {
+-        let palette = CoverPalette.forItem(name: game.name, iconData: game.icon)
+-        return Button {
+-            withAnimation(.snappy(duration: 0.16)) { on.wrappedValue.toggle() }
+-        } label: {
+-            HStack(spacing: 6) {
+-                Image(systemName: on.wrappedValue ? "checkmark.circle.fill" : "circle")
+-                    .font(.system(size: 12, weight: .bold))
+-                Text(title)
+-                    .font(Theme.body(12, .semibold))
+-            }
+-            .foregroundStyle(on.wrappedValue ? palette.bright : Theme.muted)
+-            .padding(.horizontal, 11)
+-            .padding(.vertical, 7)
+-            .background(
+-                Capsule().fill(on.wrappedValue ? palette.bright.opacity(0.16) : Theme.raised)
+-                    .overlay(Capsule().strokeBorder(on.wrappedValue ? palette.bright.opacity(0.6) : Theme.line, lineWidth: 1))
+-            )
+-        }
+-        .buttonStyle(.plain)
++        Label("Экспорт IPA без подписи", systemImage: "shippingbox").foregroundStyle(Theme.accent)
+     }
+ 
+     // MARK: - Sauvegarde NAS
+diff -ruN source/ios-app/HyperCore/Library/ExportedAppsModel.swift edit/ios-app/HyperCore/Library/ExportedAppsModel.swift
+--- source/ios-app/HyperCore/Library/ExportedAppsModel.swift	2026-12-18 13:28:02.039140054 -0500
++++ edit/ios-app/HyperCore/Library/ExportedAppsModel.swift	2026-12-18 15:25:51.870778711 -0500
+@@ -121,7 +121,8 @@
+         }
+     }
+     var signingText: String {
+-        switch signing {
++        if manifest?["signing"] == "unsigned" { return "Без подписи" }
++        return switch signing {
+         case .adhoc: String(localized: "ad hoc")
+         case .certificate: String(localized: "certificat")
+         case .unknown: String(localized: "signature inconnue")
+diff -ruN source/ios-app/HyperCore/Library/GameSheet.swift edit/ios-app/HyperCore/Library/GameSheet.swift
+--- source/ios-app/HyperCore/Library/GameSheet.swift	2026-12-18 13:26:02.456657960 -0500
++++ edit/ios-app/HyperCore/Library/GameSheet.swift	2026-12-18 15:25:17.979908709 -0500
+@@ -315,14 +315,6 @@
+                 }
+             }
+         }
+-        .modifier(P12ImportModifier(
+-            pickingP12: $pickingP12,
+-            askingPassphrase: $askingP12Passphrase,
+-            passphrase: $p12Passphrase,
+-            onPick: handleP12Pick,
+-            onCancel: { pendingP12 = nil; p12Passphrase = "" },
+-            onCommit: commitPickedP12
+-        ))
+     }
+ 
+     // MARK: Parts
+@@ -882,15 +874,6 @@
+                 ListRow(title: Text("Réassembler le moteur"), symbol: "bolt.shield", chevron: false, caption: Text(verbatim: refused))
+                     .opacity(0.6)
+                     .accessibilityIdentifier("game-reassemble-refused")
+-                if hasIdentity, !ExportedGame.isPlayer {
+-                    Hairline()
+-                    Button { resigningCert = true; reassembling = true; chain.resignFramework(for: id) } label: {
+-                        ListRow(title: "Re-signer le jeu (nouveau .p12)", value: chain.running && resigningCert ? "en cours…" : nil, symbol: "signature", chevron: false,
+-                                caption: "Re-signe uniquement le framework du jeu avec ton certificat .p12 actuel en quelques secondes, sans toucher au moteur ni aux shaders.")
+-                    }
+-                    .buttonStyle(.plain).disabled(chain.running)
+-                    .accessibilityIdentifier("game-resign-cert")
+-                }
+             } else if isBuilt, !id.isEmpty {
+                 Hairline()
+                 Button { reassembling = true; chain.reassembleHost(for: id) } label: {
+@@ -899,15 +882,6 @@
+                 }
+                 .buttonStyle(.plain).disabled(chain.running)
+                 .accessibilityIdentifier("game-reassemble")
+-                if hasIdentity, !ExportedGame.isPlayer {
+-                    Hairline()
+-                    Button { resigningCert = true; reassembling = true; chain.resignFramework(for: id) } label: {
+-                        ListRow(title: "Re-signer le jeu (nouveau .p12)", value: chain.running && resigningCert ? "en cours…" : nil, symbol: "signature", chevron: false,
+-                                caption: "Re-signe uniquement le framework du jeu avec ton certificat .p12 actuel en quelques secondes, sans toucher au moteur ni aux shaders.")
+-                    }
+-                    .buttonStyle(.plain).disabled(chain.running)
+-                    .accessibilityIdentifier("game-resign-cert")
+-                }
+             }
+         }
+     }
+@@ -920,50 +894,9 @@
+         let sourceMissing = (resolvedItem.state == .notBuilt && remoteFallback == nil) ? buildBlockedReason : nil
+         // signed ad hoc for export only (no .p12 at build time): the boot refuses it, so « Jouer » is greyed and says why (FrameworkCheck.exportOnly)
+         let exportOnly = resolvedItem.state == .built && !ExportedGame.isPlayer && isExportOnly
+-        let certBuildFailure = !ExportedGame.isPlayer
+-            && !id.isEmpty
+-            && (chain.lastRunGameID ?? "").caseInsensitiveCompare(id) == .orderedSame
+-            && (chain.lastRC ?? 0) != 0
+-            && (chain.lastResult.localizedCaseInsensitiveContains(".p12") || chain.lastResult.localizedCaseInsensitiveContains("signature"))
+         return VStack(spacing: 8) {
+         if exportOnly {
+-            let canResignNow = hasIdentity && !certHealth.isProblem && !id.isEmpty
+-            Label(FrameworkCheck.exportOnlyReason(hasIdentity: canResignNow), systemImage: "signature")
+-                .font(Theme.body(12))
+-                .foregroundStyle(Theme.warn)
+-                .fixedSize(horizontal: false, vertical: true)
+-                .frame(maxWidth: .infinity, alignment: .leading)
+-                .accessibilityIdentifier("game-export-only")
+-            if canResignNow {
+-                Button { resigningCert = true; reassembling = true; chain.resignFramework(for: id) } label: {
+-                    Label(chain.running && resigningCert ? "Re-signature en cours…" : "Re-signer avec le .p12", systemImage: "signature")
+-                        .font(Theme.body(13, .semibold))
+-                        .foregroundStyle(Theme.text)
+-                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+-                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.tint.opacity(0.24)))
+-                }
+-                .buttonStyle(.plain).disabled(chain.running)
+-                .accessibilityIdentifier("game-export-only-resign")
+-            } else {
+-                if hasIdentity && certHealth.isProblem {
+-                    Label(String(localized: "Certificat actuel inutilisable (\(certLabel)) : importe le bon .p12 pour re-signer ce jeu."), systemImage: "exclamationmark.triangle.fill")
+-                        .font(Theme.body(12))
+-                        .foregroundStyle(Theme.warn)
+-                        .fixedSize(horizontal: false, vertical: true)
+-                        .frame(maxWidth: .infinity, alignment: .leading)
+-                }
+-                certQuickImportRow()
+-            }
+-        } else if certBuildFailure && !certImportedAfterFailure {
+-            let failureHint = hasIdentity
+-                ? String(localized: "Le certificat importé ne correspond pas ou est invalide : importe le bon .p12 puis relance.")
+-                : String(localized: "Aucun certificat .p12 importé : importe-le puis relance.")
+-            Label(failureHint, systemImage: "signature")
+-                .font(Theme.body(12))
+-                .foregroundStyle(Theme.warn)
+-                .fixedSize(horizontal: false, vertical: true)
+-                .frame(maxWidth: .infinity, alignment: .leading)
+-            certQuickImportRow()
++            Label("Игра готова к экспорту IPA без подписи", systemImage: "shippingbox")
+         }
+         if let sourceMissing {
+             Label(sourceMissing, systemImage: "doc.badge.ellipsis")
+@@ -1087,43 +1020,6 @@
+         .background(.ultraThinMaterial)
+     }
+ 
+-    private func certQuickImportRow() -> some View {
+-        HStack(spacing: 8) {
+-            ForEach(CertStore.offered) { store in
+-                Button { sideStoreCert.openStore(store) } label: {
+-                    Label("\(store.name) (1 tap)", systemImage: "arrow.down.app")
+-                        .font(Theme.body(12, .semibold))
+-                        .lineLimit(1).minimumScaleFactor(0.7)
+-                        .foregroundStyle(Theme.tint)
+-                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+-                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.tint.opacity(0.20)))
+-                }
+-                .buttonStyle(.plain)
+-            }
+-            Button { pickingP12 = true } label: {
+-                Label("Importer un .p12", systemImage: "key.horizontal")
+-                    .font(Theme.body(12, .semibold))
+-                    .foregroundStyle(Theme.text)
+-                    .frame(maxWidth: .infinity).padding(.vertical, 7)
+-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.08)))
+-            }
+-            .buttonStyle(.plain)
+-            if SideStoreCertImport.runsInLiveContainer {
+-                Button {
+-                    sideStoreCert.importFromLiveContainer(automatic: false)
+-                    feedback = (sideStoreCert.lastMessage, sideStoreCert.lastSuccess)
+-                } label: {
+-                    Label("LiveContainer", systemImage: "shippingbox")
+-                        .font(Theme.body(12, .semibold))
+-                        .foregroundStyle(Theme.tint)
+-                        .padding(.horizontal, 10).padding(.vertical, 7)
+-                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.tint.opacity(0.20)))
+-                }
+-                .buttonStyle(.plain)
+-            }
+-        }
+-        .accessibilityIdentifier("game-cert-quick-import")
+-    }
+ 
+     private func handleChainRunningChange(_ oldValue: Bool, _ running: Bool) {
+         _ = oldValue
+diff -ruN source/ios-app/HyperCore/Settings/ExportSettings.swift edit/ios-app/HyperCore/Settings/ExportSettings.swift
+--- source/ios-app/HyperCore/Settings/ExportSettings.swift	2026-12-18 13:26:27.945575806 -0500
++++ edit/ios-app/HyperCore/Settings/ExportSettings.swift	2026-12-18 15:25:17.982102612 -0500
+@@ -21,7 +21,7 @@
+     static let signingKey = "exportSigningMode"
+ 
+     static var signing: Signing {
+-        get { Signing(rawValue: UserDefaults.standard.string(forKey: signingKey) ?? "") ?? .adhoc }
++        get { .adhoc }
+         set { UserDefaults.standard.set(newValue.rawValue, forKey: signingKey) }
+     }
+ 
+diff -ruN source/ios-app/HyperCore/Settings/SettingsHome.swift edit/ios-app/HyperCore/Settings/SettingsHome.swift
+--- source/ios-app/HyperCore/Settings/SettingsHome.swift	2026-12-18 13:26:28.579419463 -0500
++++ edit/ios-app/HyperCore/Settings/SettingsHome.swift	2026-12-18 15:25:17.978339140 -0500
+@@ -46,8 +46,6 @@
+     @State private var quitClosesApp = UIPrefs.quitClosesApp
+     @State private var storage = StorageBar()
+     /// the app language chosen in the « Langue » row (nil: « Système »), and whether the running app still shows another one
+-    @State private var identity = -1
+-    @State private var identityGeneration = 0
+     @State private var info = ibuilder_address_space()
+     @State private var haveInfo = false
+     @State private var confirmClear = false
+@@ -70,13 +68,13 @@
+         NavigationStack {
+             ScrollView {
+                 VStack(alignment: .leading, spacing: 16) {
+-                    Text("Réglages").font(Theme.display(28, .bold)).foregroundStyle(Theme.text)
++                    reactorHeader
+                     if SigningInspector.current.hasMismatch || SigningInspector.current.isWildcard {
+-                        Banner(text: "Profil décalé : le sélecteur copie au lieu d'ouvrir sur place", level: .warn, symbol: "exclamationmark.triangle.fill") {
++                        Banner(text: "Файл копируется вместо открытия", level: .warn, symbol: "exclamationmark.triangle.fill") {
+                             GamesFolder.shared.openInFiles()
+                         }
+                     }
+-                    SettingsSearchField(query: $query)
++                    if showSearch || searching { SettingsSearchField(query: $query) }
+                     // `AnyView`, here and in `found`: the nested type of the whole screen took more than the 1 MB stack an iPhone gives the main
+                     // thread (the simulator gives 8 MB), so the app crashed at launch in the Swift runtime. Keep each section erased.
+                     if searching {
+@@ -84,13 +82,13 @@
+                     } else {
+                         AnyView(tiles)
+                         AnyView(storageCard)
+-                        AnyView(buildGroup)
++                    AnyView(reactorPace)
++                    AnyView(buildGroup)
+                         AnyView(sourcesCard)
+                         AnyView(diagnostics)
+                     }
+                     Text("Tes propres jeux et clés uniquement. Rien n'est inclus ni envoyé, sauf les sources NAS/iCloud que tu actives.")
+                         .font(Theme.body(12)).foregroundStyle(Theme.dim)
+-                    if !note.isEmpty { Text(note).font(Theme.body(12)).foregroundStyle(Theme.ok) }
+                 }
+                 .padding(.horizontal, Theme.inset).padding(.top, 8).padding(.bottom, 24)
+                 .frame(maxWidth: 700).frame(maxWidth: .infinity)
+@@ -119,10 +117,6 @@
+             }
+         }
+         .onAppear { reload() }
+-        .onReceive(NotificationCenter.default.publisher(for: .identityDidChange)) { _ in
+-            identityGeneration &+= 1
+-            reload()
+-        }
+         .onChange(of: isActive) { _, active in if active { reload() } }
+         .onChange(of: showAdvanced) { _, shown in if !shown { advancedSection = nil; reload() } }
+         .onChange(of: optimizeRequest.pending, initial: true) { _, asked in if asked { showAdvanced = true } }
+@@ -161,75 +155,51 @@
+ 
+     // MARK: Tiles
+ 
+-    private var tiles: some View {
+-        let cols = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+-        return LazyVGrid(columns: cols, spacing: 12) {
+-            tile(String(localized: "Clés"), "key.fill", library.keysPresent ? String(localized: "Importées") : String(localized: "Manquantes"), library.keysPresent ? Theme.ok : Theme.error,
+-                 library.keysPresent ? String(localized: "prod.keys, sur cet \(DeviceCompat.deviceWord) seulement") : String(localized: "Touche pour importer ton prod.keys")) { page = "cles" }
+-            let _ = identityGeneration
+-            let profileWarn = SigningInspector.current.isExpired || SigningInspector.current.isExpiringSoon
+-            let certEval = CertTeamCheck.evaluate(identityPresent: identity == 1, metadata: CertTeamCheck.loadMetadata())
+-            let certTone: Color = (certEval.health.isProblem || profileWarn) ? Theme.warn : (certEval.health.isHealthy ? Theme.ok : Theme.muted)
+-            let certValue: String = {
+-                guard identity == 1 else { return identityText }
+-                switch certEval.health {
+-                case .expired: return String(localized: "Expiré")
+-                case .wrongTeam: return String(localized: "Mauvaise équipe")
+-                case .distribution: return String(localized: "Distribution")
+-                case .valid, .presentUnknown, .missing: return identityText
+-                }
+-            }()
+-            let certNote: String = {
+-                if certEval.health.isProblem {
+-                    return certEval.label
+-                }
+-                if let exp = SigningInspector.current.expirationSummary, profileWarn {
+-                    return String(localized: "Profil : \(exp)")
+-                }
+-                return identity == 1 ? String(localized: "Pour jouer dans iBuilderNX") : String(localized: "Utile seulement pour jouer dans iBuilderNX : sans lui, un build s'exporte")
+-            }()
+-            tile(String(localized: "Certificat"), "checkmark.seal.fill", certValue, certTone,
+-                 certNote) { showAdvanced = true }
+-            let availBytes = ibuilder_available_bytes()
+-            let incMem = SigningInspector.current.increasedMemory(file: haveInfo ? info.increased_memory : -1)
+-            let extVA = SigningInspector.current.extendedAddressing(file: haveInfo ? info.extended : -1)
+-            tile(String(localized: "Mémoire étendue"), "memorychip.fill", incMem.map { $0 ? String(localized: "Oui") : String(localized: "Non") } ?? "—",
+-                 incMem == true ? Theme.ok : Theme.warn,
+-                 availBytes > 0 ? String(localized: "Ce qu'iOS laisse au jeu : \(byteText(availBytes))") : String(localized: "Ce qu'iOS laisse au jeu")) { page = "cles" }
+-            tile(String(localized: "Adressage étendu"), "gauge.with.dots.needle.67percent", haveInfo ? byteText(Int64(info.largest)) : "—", extVA == true ? Theme.ok : Theme.accent,
+-                 haveInfo ? (extVA == true ? String(localized: "Plus grand trou : EVA oui") : String(localized: "Plus grand trou : EVA non")) : String(localized: "Indisponible ici")) { page = "cles" }
+-        }
++    @State private var showSearch = false
++    private var reactorHeader: some View {
++        VStack(alignment:.leading, spacing:12) {
++            HStack { ReactorMark(); Text("NXForgeGG").font(.title2.bold()) }
++            HStack {
++                Text("Настройки").font(.largeTitle.bold())
++                Spacer()
++                Button {
++                    showSearch.toggle()
++                    if !showSearch { query = "" }
++                } label: {
++                    Image(systemName: showSearch ? "xmark" : "magnifyingglass")
++                        .frame(width:44,height:44).background(.white.opacity(0.07),in:Circle())
++                }.accessibilityLabel("Поиск настроек")
++            }
++        }.foregroundStyle(.white)
++    }
++
++    private func metric(_ icon:String, _ label:String, _ value:String, hint:String = "", color:Color = .white) -> some View {
++        HStack(spacing:10) {
++            Image(systemName:icon).font(.title3).frame(width:25).foregroundStyle(Theme.accent)
++            VStack(alignment:.leading,spacing:2) {
++                Text(label).font(.subheadline.bold())
++                if !hint.isEmpty { Text(hint).font(.caption).foregroundStyle(.secondary) }
++            }
++            Spacer(minLength:3)
++            Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(color)
++                .multilineTextAlignment(.trailing).minimumScaleFactor(0.8)
++        }.frame(minHeight:31).contentShape(Rectangle())
+     }
+ 
+-    /// The certificate tile's value, from the status `gameapp_identity_status` gave (1 in the Keychain, 0 not imported, else unreadable).
+-    private var identityText: String {
+-        identity == 1 ? String(localized: "Dans le Keychain") : identity == 0 ? String(localized: "Non importé") : identity < 0 ? "—" : String(localized: "Illisible")
+-    }
+-
+-    /// The four strings are already localized (or data): shown as they are.
+-    private func tile(_ head: String, _ symbol: String, _ value: String, _ tone: Color, _ note: String, action: @escaping () -> Void) -> some View {
+-        Button(action: action) {
+-            VStack(alignment: .leading, spacing: 5) {
+-                HStack(spacing: 6) {
+-                    Image(systemName: symbol)
+-                        .font(.system(size: 13, weight: .semibold))
+-                        .foregroundStyle(tone)
+-                    Text(verbatim: head.uppercased()).font(Theme.body(11, .semibold)).foregroundStyle(Theme.muted)
+-                }
+-                Text(verbatim: value).font(Theme.display(17, .semibold)).foregroundStyle(tone)
+-                Text(verbatim: note).font(Theme.body(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+-            }
+-            .padding(14).frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
+-            .background(
+-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+-                    .fill(Theme.surface)
+-                    .overlay(
+-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+-                            .strokeBorder(tone.opacity(0.24), lineWidth: 1)
+-                    )
+-            )
+-        }
+-        .buttonStyle(.plain)
++    private var tiles: some View {
++        let available = ibuilder_available_bytes()
++        return VStack(spacing:8) {
++            Button { page = "cles" } label: {
++                metric("key","Ключи игры",library.keysPresent ? "✓ Импортированы" : "Добавить",
++                       hint:"prod.keys на этом iPhone", color:Theme.accent)
++            }.buttonStyle(.plain)
++            Divider()
++            metric("shippingbox","Экспорт","IPA без подписи",color:Theme.accent)
++            Divider()
++            metric("cpu","Расширенная память",available > 0 ? byteText(available) : "—",hint:"Доступно игре")
++            Divider()
++            metric("square.3.layers.3d","Адресное пространство",haveInfo ? byteText(Int64(info.largest)) : "—")
++        }.reactorPanel()
+     }
+ 
+     // MARK: Storage
+@@ -238,109 +208,67 @@
+         var games: Int64 = 0, builds: Int64 = 0, shaders: Int64 = 0, apps: Int64 = 0, free: Int64 = 0, total: Int64 = 0
+     }
+ 
++    private func usage(_ name:String, _ bytes:Int64, _ tint:Color) -> some View {
++        HStack(spacing:6) {
++            Circle().fill(tint).frame(width:7,height:7)
++            Text(name)
++            Spacer(minLength:2)
++            Text(byteText(bytes)).monospacedDigit()
++        }.font(.caption).minimumScaleFactor(0.8)
++    }
++
+     private var storageCard: some View {
+         Button { page = "stockage" } label: {
+-            Theme.card(VStack(alignment: .leading, spacing: 12) {
+-                HStack {
+-                    Text("Stockage").font(Theme.body(13, .semibold)).foregroundStyle(Theme.text)
+-                    Spacer()
+-                    HStack(spacing: 4) {
+-                        Text(storage.total > 0 ? "\(byteText(storage.free)) libres sur \(byteText(storage.total))" : "\(byteText(library.freeBytes)) libres")
+-                            .font(Theme.body(12, .semibold)).foregroundStyle(Theme.muted)
+-                        Image(systemName: "chevron.right")
+-                            .font(.system(size: 10, weight: .semibold))
+-                            .foregroundStyle(Theme.dim)
+-                    }
+-                }
+-                GeometryReader { g in
+-                    let total = Double(max(storage.total, 1))
+-                    let parts: [(Int64, Color)] = [(storage.games, Theme.accent), (storage.builds, Theme.ok), (storage.shaders, Theme.text.opacity(0.6)),
+-                                                   (storage.apps, Theme.text.opacity(0.34)), (storage.free, Color.white.opacity(0.16))]
+-                    HStack(spacing: 2) {
+-                        ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
+-                            if p.0 > 0 { RoundedRectangle(cornerRadius: 2).fill(p.1).frame(width: max(3, g.size.width * Double(p.0) / total)) }
+-                        }
+-                    }
+-                    .clipShape(RoundedRectangle(cornerRadius: 4))
++            HStack(spacing:12) {
++                ReactorGauge(fraction:Double(storage.free)/Double(max(1,storage.total)),
++                             value:byteText(storage.total > 0 ? storage.free : library.freeBytes),caption:"свободно")
++                Divider()
++                VStack(spacing:8) {
++                    HStack { Text("Хранилище").bold(); Spacer(); Image(systemName:"chevron.right").font(.caption) }
++                    usage("Игры",storage.games,.gray)
++                    usage("Сборки",storage.builds,Theme.accent)
++                    usage("Шейдеры",storage.shaders,.gray)
++                    if storage.apps > 0 { usage("IPA",storage.apps,Theme.accent) }
++                }
++            }.reactorPanel()
++        }.buttonStyle(.plain)
++    }
++
++    private var reactorPace: some View {
++        VStack(alignment:.leading,spacing:12) {
++            Text("Скорость сборки").font(.title2.bold())
++            HStack(spacing:0) {
++                ForEach(["gentle","balanced","fast"],id: \.self) { key in
++                    let active = buildPaceSelection.wrappedValue == key
++                    Button { buildPaceSelection.wrappedValue = key } label: {
++                        VStack(spacing:5) {
++                            Image(systemName:key == "gentle" ? "wind" : key == "fast" ? "bolt.fill" : "scalemass").font(.title2)
++                            Text(key == "gentle" ? "Тихо" : key == "fast" ? "Быстро" : "Баланс").font(.subheadline.bold())
++                        }.frame(maxWidth:.infinity).padding(.vertical,10)
++                            .foregroundStyle(active ? Theme.accent : .white)
++                            .background(active ? Theme.accent.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:16))
++                            .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(active ? Theme.accent : .clear))
++                    }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+                 }
+-                .frame(height: 8)
+-                FlowLegend(items: [(String(localized: "Jeux"), byteText(storage.games), Theme.accent), (String(localized: "Builds"), byteText(storage.builds), Theme.ok),
+-                                   (String(localized: "Shaders"), byteText(storage.shaders), Theme.text.opacity(0.6))]
+-                           + (storage.apps > 0 ? [(String(localized: "Exports"), byteText(storage.apps), Theme.text.opacity(0.34))] : [])
+-                           + [(String(localized: "Libre"), byteText(storage.free), Color.white.opacity(0.4))])
+-            })
++            }.overlay(RoundedRectangle(cornerRadius:16).strokeBorder(.white.opacity(0.22)))
++            Button { applyRecommendedBuildSettings() } label: {
++                Label("Применить рекомендации",systemImage:"wand.and.stars").font(.subheadline.bold())
++                    .frame(maxWidth:.infinity,minHeight:48).foregroundStyle(.white)
++                    .background(Theme.accent.opacity(0.14),in:RoundedRectangle(cornerRadius:15))
++                    .overlay(RoundedRectangle(cornerRadius:15).strokeBorder(Theme.accent))
++            }.buttonStyle(.plain)
++            if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(Theme.accent) }
+         }
+-        .buttonStyle(.plain)
+     }
+ 
+-    // MARK: Build group
+-
+     private var buildGroup: some View {
+         VStack(alignment: .leading, spacing: 10) {
+-            SectionLabel(title: "Moteur de Build")
++            SectionLabel(title: "Дополнительно")
+             GroupCard { buildRows }
+         }
+     }
+ 
+     @ViewBuilder private var buildRows: some View {
+-        let curPace = buildPaceSelection.wrappedValue
+-        found("Appliquer les réglages recommandés") {
+-            Button { applyRecommendedBuildSettings() } label: {
+-                ListRow(title: "Appliquer les réglages recommandés", symbol: "wand.and.stars", chevron: false,
+-                        caption: "Cadence équilibrée, cache conservé et gouverneur thermique activés ; options expérimentales coupées.")
+-            }.buttonStyle(.plain)
+-        }
+-        separator
+-        found("Cadence de build", "Doux : 1–2 tâches sur les cœurs éco, continue en arrière-plan. Équilibré : tous les cœurs (recommandé). Rapide : priorité haute (plus chaud).") {
+-            VStack(alignment: .leading, spacing: 8) {
+-                HStack(spacing: 6) {
+-                    Text("Cadence de build").font(Theme.body(14, .medium)).foregroundStyle(Theme.text)
+-                    InfoHintButton(
+-                        title: "Cadence de build",
+-                        message: "Doux : 1–2 tâches sur les cœurs éco, continue en arrière-plan. Équilibré : tous les cœurs (recommandé). Rapide : priorité haute (plus chaud)."
+-                    )
+-                }
+-                HStack(spacing: 8) {
+-                    ForEach([
+-                        ("gentle", "wind", String(localized: "Doux")),
+-                        ("balanced", "scalemass", String(localized: "Équilibré")),
+-                        ("fast", "bolt.fill", String(localized: "Rapide")),
+-                    ], id: \.0) { key, symbol, label in
+-                        let on = curPace == key
+-                        Button { buildPaceSelection.wrappedValue = key } label: {
+-                            VStack(spacing: 5) {
+-                                Image(systemName: symbol)
+-                                    .font(.system(size: 14, weight: .semibold))
+-                                    .foregroundStyle(on ? Theme.accent : Theme.muted)
+-                                HStack(spacing: 3) {
+-                                    Text(label)
+-                                        .font(Theme.body(12, .semibold))
+-                                        .foregroundStyle(on ? Theme.text : Theme.muted)
+-                                    if on {
+-                                        Image(systemName: "checkmark")
+-                                            .font(.system(size: 10, weight: .bold))
+-                                            .foregroundStyle(Theme.accent)
+-                                    }
+-                                }
+-                            }
+-                            .frame(maxWidth: .infinity)
+-                            .padding(.vertical, 10)
+-                            .background(
+-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+-                                    .fill(on ? Theme.accent.opacity(0.14) : Theme.ground)
+-                                    .overlay(
+-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+-                                            .strokeBorder(on ? Theme.accent.opacity(0.7) : Theme.line, lineWidth: 1)
+-                                    )
+-                            )
+-                        }
+-                        .buttonStyle(.plain)
+-                    }
+-                }
+-            }
+-            .padding(.horizontal, 16).padding(.vertical, 12)
+-        }
+-        separator
+         switchRow("Compilateur AIR automatique", "Compile chaque shader compatible en binaire AIR (.metallib) et bascule automatiquement en .metal sur les autres. Plus rapide au lancement et sans compilation en jeu.", $airEmit) { AppSettings.set("shader_air_emit", bool: $0) }
+         separator
+         switchRow("Préparer les shaders .metal après le build", "Si le compilateur AIR n'a pas pu tout couvrir, prépare automatiquement le reliquat .metal en arrière-plan dès la fin du build.", $autoShaderPrep) { AppSettings.set("auto_shader_prep", bool: $0) }
+@@ -580,11 +508,11 @@
+             GroupCard {
+                 Group {
+                     place("Clés", "Touche pour importer ton prod.keys", "key.fill") { page = "cles" }
+-                    place("Certificat", "pour jouer dans l'app", "checkmark.seal.fill", names: CertStore.allCases.map(\.name) + ["p12"]) { openAdvanced("certificat") }
+                     place("Mémoire étendue", "Ce qu'iOS laisse au jeu", "memorychip.fill") { page = "cles" }
+                     place("Adressage étendu", nil, "gauge.with.dots.needle.67percent") { page = "cles" }
+                     place("Stockage", "Optimiser le stockage", "internaldrive") { page = "stockage" }
+                 }
++                found("Скорость сборки") { reactorPace }
+                 buildRows
+                 sourceRows
+                 diagnosticRows
+@@ -727,8 +655,8 @@
+     @ViewBuilder private var diagnosticRows: some View {
+         found("Langue", "La langue de l'app ; « Système » suit celle de l'\(DeviceCompat.deviceWord).") { AppLanguageRow() }
+         separator
+-        found("Cet \(DeviceCompat.deviceWord)", "clés, certificat, mémoire") {
+-            Button { page = "cles" } label: { ListRow(title: "Cet \(DeviceCompat.deviceWord)", value: "clés, certificat, mémoire", symbol: DeviceCompat.deviceSymbol) }.buttonStyle(.plain)
++        found("Cet \(DeviceCompat.deviceWord)", "ключи и память") {
++            Button { page = "cles" } label: { ListRow(title: "Cet \(DeviceCompat.deviceWord)", value: "ключи и память", symbol: DeviceCompat.deviceSymbol) }.buttonStyle(.plain)
+         }
+         separator
+         found("Logs") {
+@@ -866,9 +794,6 @@
+         mirrorURL = AppSettings.string("shader_pack_mirror_url") ?? ""
+         notify = UIPrefs.notifyOnBuildEnd
+         validateAutoSaveTarget()
+-        var len = 0
+-        let st = gameapp_identity_status(&len)
+-        identity = Int(st)
+         haveInfo = ibuilder_address_space_info(&info) == 0
+         let games = library.imports.reduce(Int64(0)) { $0 + $1.size }
+         Task.detached {
+@@ -970,38 +895,21 @@
+     }
+ }
+ 
+-// MARK: - Clés et certificat
++// MARK: - Ключи игры
+ 
+ struct KeysPage: View {
+     @EnvironmentObject private var library: LibraryStore
+-    @ObservedObject private var sideStoreCert = SideStoreCertImport.shared
+     @State private var importing = false
+-    @State private var pickingP12 = false
+-    @State private var pendingP12: Data?
+-    @State private var p12Passphrase = ""
+-    @State private var askingP12Passphrase = false
+     @State private var message = ""
+     @State private var info = ibuilder_address_space()
+     @State private var haveInfo = false
+-    @State private var identity = 0
+-    @State private var identityGeneration = 0
+ 
+     var body: some View {
+-        let _ = identityGeneration
+         ScrollView {
+             VStack(alignment: .leading, spacing: 14) {
+-                Text("Clés et certificat").font(Theme.display(28, .bold)).foregroundStyle(Theme.text)
++                Text("Ключи игры").font(Theme.display(28, .bold)).foregroundStyle(Theme.text)
+                 Theme.card(VStack(alignment: .leading, spacing: 10) {
+                     check(library.keysPresent ? .good : .bad, Text(verbatim: "prod.keys"), library.keysPresent ? Self.keyCountText(Engine.keyCount) : String(localized: "manquant"))
+-                    let certEval = CertTeamCheck.evaluate(identityPresent: identity == 1, metadata: CertTeamCheck.loadMetadata())
+-                    let certDot: Mark = certEval.health.isHealthy ? .good : (certEval.health.isProblem ? .bad : .none)
+-                    check(certDot, Text("Certificat de signature"), certEval.label)
+-                    let play = CertTeamCheck.playInApp(health: identity < 0 ? .presentUnknown : certEval.health, relaxedEnv: String(cString: gameapp_relaxed_signing_env()))
+-                    check(play.can == true ? .good : (play.can == false ? .bad : .warn), Text(verbatim: "Play in iBuilder"), play.label)
+-                    if let exp = SigningInspector.current.expirationSummary {
+-                        check((SigningInspector.current.isExpired || SigningInspector.current.isExpiringSoon) ? .bad : .good,
+-                              Text("Expiration du profil"), exp)
+-                    }
+                     let signing = SigningInspector.current
+                     let incMem = signing.increasedMemory(file: haveInfo ? info.increased_memory : -1)
+                     let extVA = signing.extendedAddressing(file: haveInfo ? info.extended : -1)
+@@ -1014,22 +922,9 @@
+                 })
+                 HStack(spacing: 10) {
+                     CapsuleButton(title: "Importer prod.keys", symbol: "key", height: 48, font: 15) { importing = true }
+-                    CapsuleButton(title: "Importer un .p12", symbol: "key.horizontal", kind: .secondary, height: 48, font: 15) { pickingP12 = true }
+-                }
+-                HStack(spacing: 10) {
+-                    ForEach(CertStore.offered) { store in
+-                        CapsuleButton(title: "\(store.name) (1 tap)", symbol: "arrow.down.app", kind: .secondary, height: 44, font: 14) { sideStoreCert.openStore(store) }
+-                    }
+-                    if SideStoreCertImport.runsInLiveContainer {
+-                        CapsuleButton(title: "LiveContainer (1 tap)", symbol: "shippingbox", kind: .secondary, height: 44, font: 14) { sideStoreCert.importFromLiveContainer(automatic: false) }
+-                    }
+-                }
+-                if !sideStoreCert.lastMessage.isEmpty {
+-                    Text(sideStoreCert.lastMessage).font(Theme.body(12))
+-                        .foregroundStyle(sideStoreCert.lastSuccess ? Theme.ok : Theme.warn)
+                 }
+                 if !message.isEmpty { Text(message).font(Theme.body(12)).foregroundStyle(Theme.muted) }
+-                Text("prod.keys ouvre les fichiers de jeu ; il reste sur cet \(DeviceCompat.deviceWord) (Documents/prod.keys), il n'est jamais envoyé. Le certificat est gardé dans le Keychain de l'app, avec sa phrase (importable en 1 tap depuis SideStore, AltStore ou Feather, ou en .p12 dans Réglages › Avancé).")
++                Text("Файл prod.keys хранится на устройстве в папке Documents.")
+                     .font(Theme.body(12)).foregroundStyle(Theme.dim)
+             }
+             .padding(Theme.inset)
+@@ -1037,13 +932,6 @@
+         .background(Theme.ground.ignoresSafeArea())
+         .onAppear {
+             haveInfo = ibuilder_address_space_info(&info) == 0
+-            var len = 0
+-            identity = Int(gameapp_identity_status(&len))
+-        }
+-        .onReceive(NotificationCenter.default.publisher(for: .identityDidChange)) { _ in
+-            var len = 0
+-            identity = Int(gameapp_identity_status(&len))
+-            identityGeneration &+= 1
+         }
+         .safeFileImporter(isPresented: $importing, allowedContentTypes: [.data, .plainText]) { result in
+             guard case .success(let url) = result else { return }
+@@ -1061,41 +949,6 @@
+                 message = Engine.keyCount == 1 ? String(localized: "prod.keys importé : 1 clé.") : String(localized: "prod.keys importé : \(Engine.keyCount) clés.")
+             } catch { message = String(localized: "Import impossible : \(error.localizedDescription)") }
+         }
+-        .safeFileImporter(isPresented: $pickingP12, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+-            if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+-                message = String(localized: "Le fichier .p12 n'a pas pu être ouvert : \(error.localizedDescription)")
+-            }
+-            if case .success(let urls) = result, let url = urls.first {
+-                Task { @MainActor in
+-                    let (data, _) = await SideStoreCertImport.readPickedP12(at: url)
+-                    guard let data else {
+-                        message = String(localized: "Le fichier .p12 n'a pas pu être lu.")
+-                        return
+-                    }
+-                    pendingP12 = data
+-                    p12Passphrase = ""
+-                    if CertTeamCheck.opensWithEmptyPassphrase(data) {
+-                        let res = SideStoreCertImport.storeManualP12(data, passphrase: "")
+-                        message = res.message
+-                        pendingP12 = nil
+-                    } else {
+-                        askingP12Passphrase = true
+-                    }
+-                }
+-            }
+-        }
+-        .alert("Phrase du .p12", isPresented: $askingP12Passphrase) {
+-            SecureField("phrase", text: $p12Passphrase)
+-            Button("Annuler", role: .cancel) { pendingP12 = nil; p12Passphrase = "" }
+-            Button("Importer") {
+-                if let data = pendingP12 {
+-                    let res = SideStoreCertImport.storeManualP12(data, passphrase: p12Passphrase)
+-                    message = res.message
+-                }
+-                pendingP12 = nil
+-                p12Passphrase = ""
+-            }
+-        }
+     }
+ 
+     enum Mark { case good, warn, bad, none }

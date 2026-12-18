@@ -1,14 +1,15 @@
-"""Apply the NXForge UI to a clean, pinned iBuilderNX checkout before XcodeGen."""
+"""Apply the NXForgeGG UI to a clean, pinned iBuilderNX checkout before XcodeGen."""
 import json
 import plistlib
 import re
 import shutil
 import sys
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def replace_once(path, old, new):
@@ -19,7 +20,9 @@ def replace_once(path, old, new):
 
 
 def native(base):
-    # Keep games exported by a second installed compiler independent of NXForge.
+    shutil.copyfile(ROOT/"Build/unsigned.rs",base/"crates/ibuilder-export/src/unsigned.rs")
+    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/unsigned.patch")], cwd=base,check=True)
+    # Keep games exported by a second installed compiler independent of NXForgeGG.
     replace_once(base/"crates/ibuilder-export/src/lib.rs",
                  'pub const BUNDLE_ID_PREFIX: &str = "dev.ibuildernx.game";',
                  f'pub const BUNDLE_ID_PREFIX: &str = "{ID}.game";')
@@ -31,7 +34,7 @@ def strings(loc):
     ru.mkdir(exist_ok=True)
     # Start with complete tables so secondary controls never fall back to raw keys.
     for item in loc.glob("*.lproj/InfoPlist.strings"):
-        item.write_text(item.read_text().replace("iBuilderNX", "NXForge"))
+        item.write_text(item.read_text().replace("iBuilderNX", "NXForgeGG"))
     en = loc/"en.lproj"
     seen = set()
     def translated(m):
@@ -42,16 +45,16 @@ def strings(loc):
                 raise ValueError(f"Format specifiers changed for {key}")
             seen.add(key)
             return f'"{key}" = {json.dumps(new, ensure_ascii=False)};'
-        return f'"{key}" = "{raw.replace("iBuilderNX", "NXForge").replace("dev.ibuildernx.game", ID+".game")}";'
+        return f'"{key}" = "{raw.replace("iBuilderNX", "NXForgeGG").replace("dev.ibuildernx.game", ID+".game")}";'
     original = (en/"Localizable.strings").read_text()
     result = re.sub(r'^"((?:[^"\\]|\\.)*)" = "(.*)";$', translated, original, flags=re.M)
     if set(translations) != seen:
         raise ValueError(f"Unknown localization keys: {set(translations) - seen}")
     (ru/"Localizable.strings").write_text(result)
     (ru/"InfoPlist.strings").write_text(
-        '"CFBundleDisplayName" = "NXForge";\n"CFBundleName" = "NXForge";\n'
+        '"CFBundleDisplayName" = "NXForgeGG";\n"CFBundleName" = "NXForgeGG";\n'
         '"NSLocalNetworkUsageDescription" = "Локальная сеть нужна для игры по Wi-Fi и подключения к выбранному хранилищу.";\n'
-        '"NSPhotoLibraryAddUsageDescription" = "NXForge сохраняет снимки экрана и записи игр в Фото.";\n')
+        '"NSPhotoLibraryAddUsageDescription" = "NXForgeGG сохраняет снимки экрана и записи игр в Фото.";\n')
     (ru/"AppShortcuts.strings").write_text(
         '"Optimiser le stockage dans ${applicationName}" = "Освободить место в ${applicationName}";\n'
         '"Préparer les shaders dans ${applicationName}" = "Подготовить шейдеры в ${applicationName}";\n'
@@ -60,6 +63,7 @@ def strings(loc):
 
 
 def ui(base):
+    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
     replace_once(project, "PRODUCT_BUNDLE_IDENTIFIER: dev.ibuilder.app", "PRODUCT_BUNDLE_IDENTIFIER: "+ID)
@@ -67,7 +71,7 @@ def ui(base):
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')
     info = app/"Support/Info.plist"
     plist = plistlib.loads(info.read_bytes())
-    plist.update(CFBundleName="NXForge", CFBundleDisplayName="NXForge", MinimumOSVersion="26.0",
+    plist.update(CFBundleName="NXForgeGG", CFBundleDisplayName="NXForgeGG", MinimumOSVersion="26.0",
                  IBNXReportEmail="", CFBundleDevelopmentRegion="ru")
     plist["CFBundleLocalizations"].insert(0, "ru")
     plist["BGTaskSchedulerPermittedIdentifiers"] = [
@@ -75,7 +79,7 @@ def ui(base):
     ]
     plist["CFBundleURLTypes"][0].update(CFBundleURLName=ID, CFBundleURLSchemes=["nxforge"])
     for key in ("NSPhotoLibraryAddUsageDescription", "NSLocalNetworkUsageDescription"):
-        plist[key] = plist[key].replace("iBuilderNX", "NXForge")
+        plist[key] = plist[key].replace("iBuilderNX", "NXForgeGG")
     info.write_bytes(plistlib.dumps(plist, sort_keys=False))
     replace_once(app/"System/SideStoreCertImport.swift", 'static let callbackScheme = "ibuildernx"',
                  'static let callbackScheme = "nxforge"')
@@ -106,9 +110,9 @@ def ui(base):
                  "                    transfersContent(downloading: downloading, cloudOnly: cloudOnly)\n                }")
     replace_once(build, '        if want == "transfers" {', '        advanced = true\n        if want == "transfers" {')
     theme = app/"App/Theme.swift"
-    for name, old, new in [("ground","0E0E12","070D17"),("surface","19191F","111B28"),
-                           ("raised","25252B","1B2C40"),("sheet","121217","0D1724"),
-                           ("accent","EFB15A","64DFEF"),("deepAccent","C98F4A","43C9DE"),("onAccent","14100A","041A24")]:
+    for name, old, new in [("ground","0E0E12","080B0D"),("surface","19191F","161A1C"),
+                           ("raised","25252B","252B2C"),("sheet","121217","101416"),
+                           ("accent","EFB15A","56FBC7"),("deepAccent","C98F4A","22C996"),("onAccent","14100A","031A13")]:
         replace_once(theme, f"static let {name} = Color(hex: 0x{old})", f"static let {name} = Color(hex: 0x{new})")
     replace_once(theme, "        ground.ignoresSafeArea()", """        ZStack {
             ground
@@ -120,7 +124,7 @@ def ui(base):
         shutil.copyfile(source, app/"App"/source.name)
     verify = base/"scripts/verify-ipa.sh"
     replace_once(verify, 'EXPECT_ID="dev.ibuilder.app"', f'EXPECT_ID="{ID}"')
-    replace_once(verify, 'EXPECT_NAME="iBuilderNX"', 'EXPECT_NAME="NXForge"')
+    replace_once(verify, 'EXPECT_NAME="iBuilderNX"', 'EXPECT_NAME="NXForgeGG"')
 
 
 if __name__ == "__main__":

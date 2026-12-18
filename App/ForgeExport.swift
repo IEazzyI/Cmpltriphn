@@ -94,7 +94,6 @@ struct ForgeExport: View {
             if p.romfsImageLen <= 0 { return "Не удалось определить размер полного образа." }
         case .stored: break
         }
-        if signing == .certificate && !ExportSettings.identityPresent { return "Добавь сертификат или выбери Ad hoc." }
         if !ForgeRules.enoughSpace(free: free, needed: p.totals(embedding: true).needed) {
             return "Для временных файлов и IPA требуется больше места. Освободи память и обнови расчёт."
         }
@@ -112,11 +111,7 @@ struct ForgeExport: View {
         if sizes.total > 4 << 30 {
             Text("Размер больше 4 ГБ. Установщик должен поддерживать ZIP64.").foregroundStyle(.orange)
         }
-        Picker("Подпись", selection: $signing) {
-            Text("Ad hoc").tag(ExportSettings.Signing.adhoc)
-            if ExportSettings.identityPresent { Text("Сертификат P12").tag(ExportSettings.Signing.certificate) }
-        }.pickerStyle(.segmented)
-        Text(signing == .adhoc ? "Установщик должен переподписать IPA вместе с вложенными библиотеками." : "Подпись возьмём из связки ключей. Для установки нужен подходящий профиль.")
+        Text("IPA без подписи. При установке подпиши приложение и вложенные библиотеки.")
             .font(.footnote).foregroundStyle(.secondary)
         ForEach(Array(p.warnings.enumerated()), id: \.offset) { row in
             Text(row.element).font(.footnote).foregroundStyle(.orange)
@@ -152,7 +147,7 @@ struct ForgeExport: View {
             case .mismatch, .unreadable: Text("Не удалось подтвердить игру в архиве. Повтори экспорт перед установкой.").foregroundStyle(.orange)
             }
             Text(file.lastPathComponent).bold().textSelection(.enabled)
-            Text("Файлы → NXForge → Exports · " + byteText(writer.resultSize))
+            Text("Файлы → NXForgeGG → Exports · " + byteText(writer.resultSize))
             if receipt == .complete || receipt == .externalData || receipt == .missingShaders {
                 ShareLink(item: file) { Label("Сохранить или открыть в…", systemImage: "square.and.arrow.up") }
                     .buttonStyle(.borderedProminent)

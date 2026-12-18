@@ -1,4 +1,4 @@
-name: NXForge iOS
+name: NXForgeGG iOS
 on:
   workflow_dispatch:
   push:
@@ -56,7 +56,7 @@ jobs:
           path: |
             .engine/build/shim/device
             .engine/build/lib/iphoneos
-          key: nxforge-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-v2
+          key: nxforge-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-unsigned-v3
           restore-keys: ios-arm64-${{ steps.sdk.outputs.build }}-${{ env.RUST }}-${{ env.BASE }}-v1
       - name: Build ARM64 game rewriter, shader support and standalone exporter
         if: steps.native.outputs.cache-hit != 'true'
@@ -90,15 +90,15 @@ jobs:
             .engine/build/shim/device
             .engine/build/lib/iphoneos
           key: ${{ steps.native.outputs.cache-primary-key }}
-      - name: Build NXForge for iPhone and verify IPA
+      - name: Build NXForgeGG for iPhone and verify IPA
         run: |
           command -v xcodegen || brew install xcodegen
           bash Build/package.sh
-      - name: NXForge.ipa
+      - name: NXForgeGG.ipa
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: NXForge-iPhone
-          path: dist/NXForge.ipa*
+          name: NXForgeGG-iPhone
+          path: dist/NXForgeGG.ipa*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

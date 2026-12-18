@@ -1,4 +1,4 @@
-// Original NXForge mark. Generate an opaque one-size app icon using macOS CoreGraphics.
+// Original NXForgeGG mark. Generate an opaque one-size app icon using macOS CoreGraphics.
 import AppKit
 
 let side = 1024
@@ -13,25 +13,18 @@ func paint(_ a: CGColor, _ b: CGColor) {
     ctx.drawLinearGradient(gradient, start: CGPoint(x: 200,y: 1024), end: CGPoint(x: 790,y: 0),
                            options: [.drawsAfterEndLocation,.drawsBeforeStartLocation])
 }
-paint(color(23,61,91), color(4,10,28))
-ctx.setLineWidth(76)
-ctx.setLineCap(.round)
-ctx.setLineJoin(.round)
-for (y, col) in [(330, color(16,126,181)),(492, color(26,200,229))] {
-    ctx.setStrokeColor(col)
-    ctx.move(to: CGPoint(x: 171, y: y))
-    ctx.addLine(to: CGPoint(x: 512, y: y-167))
-    ctx.addLine(to: CGPoint(x: 853, y: y))
-    ctx.strokePath()
+paint(color(28,35,37), color(4,7,9))
+func face(_ points:[CGPoint], _ a:CGColor, _ b:CGColor) {
+    ctx.saveGState()
+    ctx.addLines(between:points)
+    ctx.closePath()
+    ctx.clip()
+    paint(a,b)
+    ctx.restoreGState()
 }
-ctx.move(to: CGPoint(x: 171,y: 654))
-ctx.addLine(to: CGPoint(x: 512,y: 821))
-ctx.addLine(to: CGPoint(x: 853,y: 654))
-ctx.addLine(to: CGPoint(x: 512,y: 487))
-ctx.closePath()
-ctx.setStrokeColor(color(142,250,248))
-ctx.strokePath()
-ctx.setFillColor(color(210,255,253))
-ctx.fillEllipse(in: CGRect(x: 465,y: 607,width: 94,height: 94))
+func p(_ x:CGFloat,_ y:CGFloat) -> CGPoint { CGPoint(x:132+x*760,y:892-y*760) }
+face([p(0,1),p(0.09,0.26),p(0.33,0.04),p(0.28,0.77)],color(80,255,193),color(2,108,89))
+face([p(0.66,0.96),p(0.72,0.23),p(1,0),p(0.91,0.74)],color(8,151,128),color(100,255,209))
+face([p(0.09,0.26),p(0.33,0.04),p(0.91,0.74),p(0.66,0.96)],color(203,255,237),color(11,210,147))
 let image = NSBitmapImageRep(cgImage: ctx.makeImage()!)
 try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
