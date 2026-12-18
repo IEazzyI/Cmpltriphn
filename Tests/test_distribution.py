@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"Build"))
+from identity import stamp
 from verify import ID, VERSION, verify
 
 
@@ -38,6 +39,25 @@ class Verification(unittest.TestCase):
                 if v is not None:
                     archive.writestr("Payload/NXForge.app/"+k, v)
         return path
+
+    def test_host_provenance(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d)
+            host = app/"host-prebuilt.dylib"
+            archive = app/"base.ipa"
+            data = b"host-802d58183c87"
+            meta = dict(shader_chain="802d58183c87", rust_shader_chain="802d58183c87",
+                        host_sha256="prepack", app_build="123-abc")
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("Payload/HyperCore.app/host-prebuilt.dylib", data)
+                z.writestr("Payload/HyperCore.app/HyperBuild.plist", plistlib.dumps(meta))
+            host.write_bytes(data)
+            stamp(archive, app)
+            self.assertEqual(plistlib.loads((app/"HyperBuild.plist").read_bytes())["host_sha256"],
+                             hashlib.sha256(data).hexdigest())
+            host.write_bytes(data+b"extra")
+            with self.assertRaises(ValueError):
+                stamp(archive, app)
 
     def test_valid_structure(self):
         verify(self.fixture())

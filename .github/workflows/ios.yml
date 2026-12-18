@@ -10,7 +10,7 @@ permissions:
   contents: read
 concurrency:
   group: nxforge-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 env:
   BASE: a6d86de480db9c74b8d2e8720078746ff44a9ba7
   RUST: '1.100.0'
