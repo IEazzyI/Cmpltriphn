@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python3 Tests/test_distribution.py
+swiftc App/ForgeRules.swift Tests/main.swift -o "$RUNNER_TEMP/forge-tests"
+"$RUNNER_TEMP/forge-tests"
+bash .engine/scripts/gate-swift-tests.sh
+python3 Build/prepare.py ui .engine
+cd .engine
+sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+# Type check the integrated app independently from the native archive cache.
+find ios-app/HyperCore -name '*.swift' -type f | sort > "$RUNNER_TEMP/sources.list"
+xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 \
+    -target arm64-apple-ios26.0 -sdk "$sdk" -strict-concurrency=minimal \
+    -import-objc-header ios-app/HyperCore/Support/Bridging-Header.h \
+    -I crates/ibuilder-ffi/include -I contracts \
+    -module-name HyperCore @"$RUNNER_TEMP/sources.list"
