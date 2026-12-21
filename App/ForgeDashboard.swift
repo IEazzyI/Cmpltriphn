@@ -326,7 +326,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.4.0") {
+                Section("NXForgeGG 0.5.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")
@@ -346,6 +346,7 @@ private struct ForgeRangeCheck: View {
     let enabled: Bool
     let built: Bool
     let start: () -> Void
+    @State private var classic = false
     @State private var a = 14
     @State private var b = 19
     @State private var x = 26
@@ -367,12 +368,29 @@ private struct ForgeRangeCheck: View {
         let range = ForgeRange(a,b,x,y)
         DisclosureGroup("Выбрать диапазон чипов и iOS") {
             VStack(alignment: .leading, spacing: 8) {
+                Picker("Движок", selection: $classic) {
+                    Text("Основной").tag(false)
+                    Text("Classic · Mac").tag(true)
+                }.pickerStyle(.segmented)
                 menu("Чип от", "A", Array(11...19), $a)
                 menu("Чип до", "A", Array(11...19), $b)
                 Divider()
                 menu("Система от", "iOS ", [16,17,18,26,27], $x)
                 menu("Система до", "iOS ", [16,17,18,26,27], $y)
                 Text(range.summary).font(.headline)
+                if classic {
+                    Text("Отдельная сборка на Mac с Apple Silicon. На iPhone создаётся только профиль. Для A11 выбран экспериментальный режим старых GPU. Запуск не проверен.")
+                    if range.systems.lowerBound <= 17 {
+                        let code = "nx1-\(range.chips.lowerBound)-\(range.chips.upperBound)-\(range.systems.lowerBound)-\(range.systems.upperBound)"
+                        Text(range.systems.lowerBound == 16 ? "Минимум iOS 16.1" : "Минимум iOS 17.0")
+                        Text("Верхняя граница и чипы служат ориентиром. Для всей линейки используется один консервативный профиль.")
+                        ShareLink(item: code) { Label("Передать код профиля", systemImage: "square.and.arrow.up") }
+                        Text(code).font(.caption.monospaced()).textSelection(.enabled)
+                    } else {
+                        Text("Для Classic выбери нижнюю границу 16 или 17.").foregroundStyle(.orange)
+                    }
+                    Link("Как собрать IPA на Mac", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn/blob/main/Classic.md")!)
+                } else {
                 if range.chips.lowerBound < 14 {
                     Text("Для A11–A13 нужен другой движок. Текущий требует Metal 4 и чип от A14.").foregroundStyle(.orange)
                 }
@@ -386,6 +404,7 @@ private struct ForgeRangeCheck: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 Button(built ? "Пересобрать после проверки" : "Собрать после проверки", action: start)
                     .buttonStyle(.borderedProminent).disabled(!enabled || !range.supported)
+                }
             }.padding(.top, 8)
         }.font(.subheadline)
     }
