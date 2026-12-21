@@ -27,6 +27,14 @@ struct ForgeDashboard: View {
     @State private var exportGame: GameEntry?
     @State private var rebuild: ShelfItem?
     @State private var showAbout = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var widthClass
+    private var actions: AnyLayout {
+        if widthClass == .compact || typeSize.isAccessibilitySize {
+            return AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+        }
+        return AnyLayout(HStackLayout(spacing: 12))
+    }
     @State private var filter = ""
 
     private var local: [ShelfItem] {
@@ -50,15 +58,16 @@ struct ForgeDashboard: View {
                 }
             }
             if !rows.isEmpty { games(rows) }
-            HStack {
+            actions {
                 Button(action: advanced) {
                     Label(queue.items.isEmpty ? "Очередь и загрузки" : "Очередь (\(queue.items.count))", systemImage: "list.bullet")
                 }
-                Spacer()
                 Button(action: log) { Label("Журнал", systemImage: "text.alignleft") }
             }.font(.subheadline.weight(.medium))
             ForgeVitals(running: chain.running)
         }
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
         .sheet(item: $exportGame) { game in ForgeExport(game: game).environmentObject(chain) }
         .sheet(isPresented: $showAbout) { ForgeAbout() }
         .fileImporter(isPresented: $pickingKeys, allowedContentTypes: [.data]) { selection in
@@ -79,8 +88,8 @@ struct ForgeDashboard: View {
         HStack(spacing: 12) {
             ReactorMark()
             VStack(alignment: .leading, spacing: 1) {
-                Text("NXForgeGG").font(.system(size: 30, weight: .bold, design: .rounded)).tracking(-1)
-                Text("ARM64  /  METAL 4").font(.caption2.monospaced().weight(.semibold)).foregroundStyle(.secondary)
+                Text("NXForgeGG").font(.system(size: 30, weight: .bold, design: .rounded)).tracking(-1).lineLimit(1).minimumScaleFactor(0.65)
+                Text("Сборка игр Switch").font(.caption2.monospaced().weight(.semibold)).foregroundStyle(.secondary)
             }
             Spacer()
             Button { showAbout = true } label: { Image(systemName: "info.circle").font(.title3) }
@@ -90,14 +99,18 @@ struct ForgeDashboard: View {
 
     private var input: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Text("Новая сборка").font(.title3.bold())
+            Text("1. Выбери файлы").font(.title3.bold())
+            if !library.keysPresent {
+                Text("Для NSP, XCI и NSZ добавь prod.keys со своей консоли. Для NUP ключи не нужны.")
+                    .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            }
             Button(action: pick) {
                 Label("Выбрать игру", systemImage: "folder.badge.plus")
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 37)
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
-                .disabled(loadingKeys || chain.running)
+                .disabled(loadingKeys || chain.running || IPAExport.isExporting)
                 .accessibilityIdentifier("forge-import")
-            Text("NSP, XCI, NSZ или NUP (RAW, Zstd, LZ4B). Можно выбрать обновление и DLC вместе с игрой.")
+            Text("Выбери основную игру. Обновление и DLC можно добавить сразу.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button { pickingKeys = true } label: {
@@ -111,9 +124,14 @@ struct ForgeDashboard: View {
                 }.font(.subheadline.weight(.medium)).contentShape(Rectangle())
             }.disabled(loadingKeys || chain.running || IPAExport.isExporting)
             if let keyFeedback { Text(keyFeedback).font(.footnote) }
-            Label("Экспорт IPA без подписи", systemImage:"shippingbox").font(.subheadline).foregroundStyle(Theme.accent)
+            if local.isEmpty {
+                Text("2. Нажми «Скомпилировать» под названием игры.\n3. После сборки выбери «Экспорт IPA».")
+                    .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            }
             if let why = DeviceCompat.blockReason {
-                Text(why).font(.footnote).foregroundStyle(.orange)
+                Label("Сборка недоступна. Требуются iOS или iPadOS 26 и поддержка Metal 4.", systemImage: "exclamationmark.triangle")
+                    .font(.subheadline).foregroundStyle(.orange)
+                DisclosureGroup("Техническая причина") { Text(why).font(.footnote) }
             }
         }.forgeCard()
     }
@@ -121,7 +139,7 @@ struct ForgeDashboard: View {
 
     @ViewBuilder private func games(_ rows: [ShelfItem]) -> some View {
         HStack {
-            Text("На устройстве").font(.title3.bold())
+            Text("2. Сборка и экспорт").font(.title3.bold())
             Spacer()
             Text("\(rows.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
         }
@@ -165,8 +183,9 @@ struct ForgeDashboard: View {
                 if hasFile && !ready {
                     Text("Добавь prod.keys со своей консоли.").font(.footnote).foregroundStyle(.orange)
                 }
-                HStack {
+                actions {
                     if let game = item.game, game.built, item.staleReason == nil {
+                        Text("3. Сохрани IPA без подписи в NXForgeGG → Exports.").font(.footnote)
                         Button { exportGame = game } label: {
                             Label("Экспорт IPA", systemImage: "square.and.arrow.up")
                         }.buttonStyle(.borderedProminent).disabled(busy)
@@ -300,7 +319,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.2.2") {
+                Section("NXForgeGG 0.3.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")

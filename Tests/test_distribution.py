@@ -12,13 +12,13 @@ from verify import ID, VERSION, verify
 
 
 class Verification(unittest.TestCase):
-    def fixture(self, **extra):
+    def fixture(self, families=(1, 2), **extra):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name)/"Test.ipa"
         items = {
             "Info.plist": plistlib.dumps(dict(
-                CFBundleDisplayName="NXForgeGG", CFBundleIdentifier=ID, CFBundleExecutable="HyperCore",
+                UIDeviceFamily=list(families), CFBundleDisplayName="NXForgeGG", CFBundleIdentifier=ID, CFBundleExecutable="HyperCore",
                 CFBundleShortVersionString=VERSION, CFBundleURLTypes=[dict(CFBundleURLSchemes=["nxforge"])],
                 BGTaskSchedulerPermittedIdentifiers=[ID+".build.*"])),
             "HyperBuild.plist": plistlib.dumps(dict(
@@ -66,6 +66,11 @@ class Verification(unittest.TestCase):
         for name in ("prod.keys", "user.P12", "game.Nsp", "ExportedGame/manifest.tsv", "../payload"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 verify(self.fixture(**{name: b"x"}))
+
+    def test_requires_both_families(self):
+        for families in [(1,), (2,), ()]:
+            with self.assertRaises(ValueError):
+                verify(self.fixture(families=families))
 
     def test_missing_or_changed_components(self):
         for name, content in [("host-prebuilt.dylib", b"changed"), ("dm/font/sample.ttf", None),

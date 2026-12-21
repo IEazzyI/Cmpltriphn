@@ -25,6 +25,7 @@ def verify(path):
                                           ".nca", ".mobileprovision", ".img"}, f"Personal data: {name}")
             check("ExportedGame" not in p.parts and "SlotGames" not in p.parts, f"Unexpected game: {name}")
         info = plistlib.loads(z.read(prefix+"Info.plist"))
+        check(set(info.get("UIDeviceFamily", [])) == {1, 2}, "Expected iPhone and iPad support")
         check((info["CFBundleIdentifier"], info["CFBundleDisplayName"], info["CFBundleShortVersionString"])
               == (ID, "NXForgeGG", VERSION), "Unexpected application identity")
         check(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"] == ["nxforge"], "Callback collision")
