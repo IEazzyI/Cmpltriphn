@@ -43,3 +43,8 @@ for a in 11...19 {
 }
 precondition(ForgeRange(11,11,16,16).summary == "A11 · iOS 16")
 print("Target range checks passed")
+precondition(ClassicTarget.resolve(ForgeRange(13,11,17,16)) == .ios16)
+precondition(ClassicTarget.resolve(ForgeRange(11,12,17,17)) == nil)
+precondition(ClassicTarget.resolve(ForgeRange(12,13,18,17)) == .ios17)
+precondition(ClassicTarget.resolve(ForgeRange(12,13,26,18)) == nil)
+precondition(ClassicTarget.ios16.folder != ClassicTarget.ios17.folder)

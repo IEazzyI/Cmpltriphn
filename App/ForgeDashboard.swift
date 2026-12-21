@@ -24,6 +24,7 @@ struct ForgeDashboard: View {
     @State private var pickingKeys = false
     @State private var loadingKeys = false
     @State private var keyFeedback: String?
+    @State private var destination: ClassicTarget?
     @State private var exportGame: GameEntry?
     @State private var rebuild: ShelfItem?
     @State private var showAbout = false
@@ -68,7 +69,7 @@ struct ForgeDashboard: View {
         }
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
-        .sheet(item: $exportGame) { game in ForgeExport(game: game).environmentObject(chain) }
+        .sheet(item: $exportGame) { game in ForgeExport(game: game, classicTarget: destination).environmentObject(chain) }
         .sheet(isPresented: $showAbout) { ForgeAbout() }
         .fileImporter(isPresented: $pickingKeys, allowedContentTypes: [.data]) { selection in
             switch selection {
@@ -186,7 +187,7 @@ struct ForgeDashboard: View {
                 actions {
                     if let game = item.game, game.built, item.staleReason == nil {
                         Text("3. Сохрани IPA без подписи в NXForgeGG → Exports.").font(.footnote)
-                        Button { exportGame = game } label: {
+                        Button { destination = nil; exportGame = game } label: {
                             Label("Экспорт IPA", systemImage: "square.and.arrow.up")
                         }.buttonStyle(.borderedProminent).disabled(busy)
                     }
@@ -204,9 +205,14 @@ struct ForgeDashboard: View {
                                       (chain.running && item.state == .paused))
                     }
                 }.font(.subheadline.weight(.semibold))
-                if hasFile && item.state != .paused {
-                    ForgeRangeCheck(enabled: ready && DeviceCompat.canRun && !busy,
-                                    built: item.game?.built == true) {
+                if item.state != .paused {
+                    ForgeRangeCheck(enabled: hasFile && ready && DeviceCompat.canRun && !busy,
+                                    built: item.game?.built == true && item.staleReason == nil,
+                                    title: item.game?.id, busy: busy, export: { target in
+                        guard let game = item.game, game.built, !busy, item.staleReason == nil else { return }
+                        destination = target
+                        exportGame = game
+                    }) {
                         if item.game?.built == true { rebuild = item }
                         else { begin(item) }
                     }
@@ -326,7 +332,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.5.0") {
+                Section("NXForgeGG 0.6.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")
@@ -345,6 +351,9 @@ private struct ForgeAbout: View {
 private struct ForgeRangeCheck: View {
     let enabled: Bool
     let built: Bool
+    let title: String?
+    let busy: Bool
+    let export: (ClassicTarget) -> Void
     let start: () -> Void
     @State private var classic = false
     @State private var a = 14
@@ -358,7 +367,7 @@ private struct ForgeRangeCheck: View {
             Spacer()
             Picker(title, selection: value) {
                 ForEach(values, id: \.self) { n in
-                    Text(prefix + String(n)).tag(n)
+                    Text(prefix + (prefix == "iOS " && n == 16 ? "16.1" : String(n))).tag(n)
                 }
             }.pickerStyle(.menu).labelsHidden().accessibilityLabel(prefix + " " + title)
         }
@@ -370,26 +379,45 @@ private struct ForgeRangeCheck: View {
             VStack(alignment: .leading, spacing: 8) {
                 Picker("Движок", selection: $classic) {
                     Text("Основной").tag(false)
-                    Text("Classic · Mac").tag(true)
+                    Text("Classic").tag(true)
                 }.pickerStyle(.segmented)
+                    .onChange(of: classic) { _, selected in
+                        a = selected ? 11 : 14
+                        b = selected ? 13 : 19
+                        x = selected ? 16 : 26
+                        y = selected ? 17 : 27
+                    }
                 menu("Чип от", "A", Array(11...19), $a)
                 menu("Чип до", "A", Array(11...19), $b)
                 Divider()
                 menu("Система от", "iOS ", [16,17,18,26,27], $x)
                 menu("Система до", "iOS ", [16,17,18,26,27], $y)
-                Text(range.summary).font(.headline)
+                Text(range.summary.replacingOccurrences(of: "iOS 16", with: "iOS 16.1")).font(.headline)
                 if classic {
-                    Text("Отдельная сборка на Mac с Apple Silicon. На iPhone создаётся только профиль. Для A11 выбран экспериментальный режим старых GPU. Запуск не проверен.")
-                    if range.systems.lowerBound <= 17 {
-                        let code = "nx1-\(range.chips.lowerBound)-\(range.chips.upperBound)-\(range.systems.lowerBound)-\(range.systems.upperBound)"
-                        Text(range.systems.lowerBound == 16 ? "Минимум iOS 16.1" : "Минимум iOS 17.0")
-                        Text("Верхняя граница и чипы служат ориентиром. Для всей линейки используется один консервативный профиль.")
-                        ShareLink(item: code) { Label("Передать код профиля", systemImage: "square.and.arrow.up") }
-                        Text(code).font(.caption.monospaced()).textSelection(.enabled)
+                    Text("На iPhone • Hades 1.0.38233 (v589824)").font(.headline)
+                    Text("Экспериментальный плеер. Для A11 выбери iOS 16.1. Верхняя граница не запрещает установку на новые устройства. Запуск на A11 не проверен.")
+                    if let target = ClassicTarget.resolve(range) {
+                        if !FileManager.default.fileExists(atPath: Bundle.main.bundleURL.appendingPathComponent("Classic/0100535012974000/player.z").path) {
+                            Text("В этой сборке нет плеера Classic.").foregroundStyle(.orange)
+                        } else if let title, title.uppercased() != ClassicTarget.title {
+                            Text("Для этой игры пока нет локального профиля Classic.").foregroundStyle(.orange)
+                        } else if built {
+                            Button("Экспорт Classic для iOS " + target.rawValue + "+") { export(target) }
+                                .buttonStyle(.borderedProminent).disabled(busy)
+                        } else {
+                            Text("Сначала подготовь модули игры, затем открой Classic и выбери экспорт.")
+                            Button("Подготовить модули") { start() }
+                                .buttonStyle(.bordered).disabled(!enabled)
+                        }
+                        DisclosureGroup("Другие игры через Mac") {
+                            let code = "nx1-\(range.chips.lowerBound)-\(range.chips.upperBound)-\(range.systems.lowerBound)-\(range.systems.upperBound)"
+                            ShareLink(item: code) { Label("Передать код профиля", systemImage: "square.and.arrow.up") }
+                            Text(code).font(.caption.monospaced()).textSelection(.enabled)
+                            Link("Инструкция", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn/blob/main/Classic.md")!)
+                        }
                     } else {
-                        Text("Для Classic выбери нижнюю границу 16 или 17.").foregroundStyle(.orange)
+                        Text(range.chips.lowerBound == 11 ? "Для A11 нужна нижняя граница iOS 16.1." : "Для Classic выбери нижнюю границу 16.1 или 17.").foregroundStyle(.orange)
                     }
-                    Link("Как собрать IPA на Mac", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn/blob/main/Classic.md")!)
                 } else {
                 if range.chips.lowerBound < 14 {
                     Text("Для A11–A13 нужен другой движок. Текущий требует Metal 4 и чип от A14.").foregroundStyle(.orange)

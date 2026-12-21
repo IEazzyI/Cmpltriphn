@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 def replace_once(path, old, new):
@@ -70,6 +70,25 @@ def native(base):
     replace_once(base/"crates/ibuilder-export/src/lib.rs",
                  'pub const BUNDLE_ID_PREFIX: &str = "dev.ibuildernx.game";',
                  f'pub const BUNDLE_ID_PREFIX: &str = "{ID}.game";')
+
+
+    classic_export(base)
+
+
+def classic_export(base):
+    src = base/"crates/ibuilder-export/src"
+    shutil.copyfile(ROOT/"Build/classic_export.rs", src/"classic.rs")
+    lib = src/"lib.rs"
+    replace_once(lib, "mod unsigned;", "mod unsigned;\nmod classic;")
+    replace_once(lib, 'rel == "Info.plist"\n            || rel == "Assets.car"',
+                 'rel == "Info.plist"\n            || rel.starts_with("Classic/")\n            || rel == "Assets.car"')
+    replace_once(lib, '    Ok(Plan {', '    let mut result = Plan {')
+    replace_once(lib, '        main_exe,\n    })', """        main_exe,
+    };
+    classic::prepare(req, &mut result)?;
+    Ok(result)""")
+    replace_once(lib, '    // what signs it, said in the manifest', """    classic::stage(req, &mut plan, &scratch.0, cancelled)?;
+    // what signs it, said in the manifest""")
 
 
 def strings(loc):
@@ -163,6 +182,12 @@ def ui(base):
             RadialGradient(colors: [accent.opacity(0.13), .clear], center: .topLeading,
                            startRadius: 0, endRadius: 430)
         }.ignoresSafeArea()""")
+    writer = app/"System/IPAExport.swift"
+    replace_once(writer, 'final class IPAExport: ObservableObject {',
+                 'final class IPAExport: ObservableObject {\n    var classicTarget: ClassicTarget?')
+    replace_once(writer, 'c.raw.out_dir = c.str(Self.exportsDir.path)',
+                 """let destination = classicTarget.map { Self.exportsDir.appendingPathComponent($0.folder, isDirectory: true) } ?? Self.exportsDir
+        c.raw.out_dir = c.str(destination.path)""")
     strings(app/"Localization")
     for source in (ROOT/"App").glob("*.swift"):
         shutil.copyfile(source, app/"App"/source.name)

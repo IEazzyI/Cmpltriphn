@@ -77,3 +77,18 @@ struct ForgeRange {
         return label(chips, "A") + " · " + label(systems, "iOS ")
     }
 }
+
+enum ClassicTarget: String {
+    case ios16 = "16.1"
+    case ios17 = "17.0"
+    static let title = "0100535012974000"
+    var folder: String { "Classic-" + rawValue }
+
+    static func resolve(_ range: ForgeRange) -> ClassicTarget? {
+        switch range.systems.lowerBound {
+        case 16: return .ios16
+        case 17 where range.chips.lowerBound > 11: return .ios17
+        default: return nil
+        }
+    }
+}

@@ -4,6 +4,7 @@ import SwiftUI
 /// export sheet remains available for split data and referenced NUP containers.
 struct ForgeExport: View {
     let game: GameEntry
+    var classicTarget: ClassicTarget? = nil
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var chain: ChainRunner
     @StateObject private var writer = IPAExport()
@@ -20,6 +21,10 @@ struct ForgeExport: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Text(game.name).font(.title2.bold())
+                    if let target = classicTarget {
+                        Text("Classic • iOS " + target.rawValue + "+").font(.headline)
+                        Text("Отдельный IPA без подписи. Основная сборка и её сохранения останутся на месте. Для запуска нужна подпись.").font(.footnote)
+                    }
                     if let file = writer.result {
                         finished(file)
                     } else if writer.running {
@@ -35,7 +40,7 @@ struct ForgeExport: View {
                     if let error = issue ?? writer.failure {
                         Text(error).foregroundStyle(.orange).textSelection(.enabled)
                     }
-                    if !loading && !writer.running && writer.result == nil {
+                    if classicTarget == nil && !loading && !writer.running && writer.result == nil {
                         Button("Другие варианты экспорта") { advanced = true }
                         Text("В расширенном режиме можно вынести RomFS или шейдеры в отдельные файлы.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -63,6 +68,7 @@ struct ForgeExport: View {
     private func load() async {
         loading = true
         issue = nil
+        writer.classicTarget = classicTarget
         await writer.loadPlan(game: game, signing: signing)
         available = Engine.freeBytes
         loading = false
@@ -147,7 +153,7 @@ struct ForgeExport: View {
             case .mismatch, .unreadable: Text("Не удалось подтвердить игру в архиве. Повтори экспорт перед установкой.").foregroundStyle(.orange)
             }
             Text(file.lastPathComponent).bold().textSelection(.enabled)
-            Text("Файлы → NXForgeGG → Exports · " + byteText(writer.resultSize))
+            Text("Файлы → NXForgeGG → Exports" + (classicTarget.map { " → " + $0.folder } ?? "") + " · " + byteText(writer.resultSize))
             if receipt == .complete || receipt == .externalData || receipt == .missingShaders {
                 ShareLink(item: file) { Label("Сохранить или открыть в…", systemImage: "square.and.arrow.up") }
                     .buttonStyle(.borderedProminent)
@@ -157,8 +163,13 @@ struct ForgeExport: View {
             }
         }.task(id: file) {
             let expected = game.id
+            let classic = classicTarget
             receipt = await Task.detached(priority: .userInitiated) {
-                ForgeRules.inspect(IPAManifest.read(file), expected: expected)
+                let info = IPAManifest.read(file)
+                if let classic, info?["engine"] != "classic-vk" || info?["minimum_os"] != classic.rawValue {
+                    return ForgeRules.Receipt.mismatch
+                }
+                return ForgeRules.inspect(info, expected: expected)
             }.value
         }
     }

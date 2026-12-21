@@ -14,6 +14,16 @@ chain="$(awk '!/^#/ && NF {print $1; exit}' "$SRC/scripts/rust-shader-chain.txt"
 test "$(plutil -extract shader_chain raw "$BASE_APP/HyperBuild.plist")" = "$chain"
 test "$(plutil -extract rust_shader_chain raw "$BASE_APP/HyperBuild.plist")" = "$chain"
 
+# The Classic player is compiled from its own sources, without the user's game.
+# If it fails, surface that separately and preserve the regular build.
+if [[ ! -s .work/player/Classic/0100535012974000/player.z ]]; then
+    if bash Build/Player/build.sh; then
+        echo 'Classic arm64 player ready'
+    else
+        echo '::warning::Classic player build failed. Standard build only.'
+        rm -rf "$OUT/player/Classic"
+    fi
+fi
 python3 Build/prepare.py ui "$SRC"
 swift Build/icon.swift "$SRC/ios-app/HyperCore/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 plutil -lint "$SRC"/ios-app/HyperCore/Localization/ru.lproj/*.strings
@@ -38,6 +48,9 @@ cp -R "$OUT/DerivedData/Build/Products/Release-iphoneos/HyperCore.app" "$APP"
 cp -R "$BASE_APP/dm" "$BASE_APP/host-prebuilt.dylib" "$BASE_APP/HyperBuild.plist" "$APP/"
 python3 Build/identity.py "$OUT/base.ipa" "$APP"
 cp -R Licenses "$APP/"
+if [[ -s "$OUT/player/Classic/0100535012974000/size.txt" ]]; then
+    cp -R "$OUT/player/Classic" "$APP/"
+fi
 cp "$SRC"/ios-app/HyperCore/Fonts/OFL-*.txt "$APP/Licenses/"
 python3 "$SRC/scripts/scrub-build-paths.py" "$APP/HyperCore"
 for fw in "$APP"/Frameworks/*.framework; do
