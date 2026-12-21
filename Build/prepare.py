@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 def replace_once(path, old, new):

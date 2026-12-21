@@ -29,3 +29,17 @@ for size in [0,1,15,16,17,4096] {
     precondition(result == ((1...16).contains(size) ? bytes : nil))
 }
 print("NXForgeGG rules passed: archive receipts, image modes, progress, disk and input bounds")
+
+for a in 11...19 {
+    for b in 11...19 {
+        for x in [16,17,18,26,27] {
+            for y in [16,17,18,26,27] {
+                let range = ForgeRange(a,b,x,y)
+                precondition(range.summary == ForgeRange(b,a,y,x).summary)
+                precondition(range.supported == (a >= 14 && b >= 14 && x >= 26 && y >= 26))
+            }
+        }
+    }
+}
+precondition(ForgeRange(11,11,16,16).summary == "A11 · iOS 16")
+print("Target range checks passed")

@@ -204,6 +204,13 @@ struct ForgeDashboard: View {
                                       (chain.running && item.state == .paused))
                     }
                 }.font(.subheadline.weight(.semibold))
+                if hasFile && item.state != .paused {
+                    ForgeRangeCheck(enabled: ready && DeviceCompat.canRun && !busy,
+                                    built: item.game?.built == true) {
+                        if item.game?.built == true { rebuild = item }
+                        else { begin(item) }
+                    }
+                }
             }
         }.forgeCard()
     }
@@ -319,7 +326,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.3.0") {
+                Section("NXForgeGG 0.4.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")
@@ -332,5 +339,54 @@ private struct ForgeAbout: View {
             }.navigationTitle("О компиляторе").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Готово") { dismiss() } }
         }
+    }
+}
+
+private struct ForgeRangeCheck: View {
+    let enabled: Bool
+    let built: Bool
+    let start: () -> Void
+    @State private var a = 14
+    @State private var b = 19
+    @State private var x = 26
+    @State private var y = 27
+
+    private func menu(_ title: String, _ prefix: String, _ values: [Int], _ value: Binding<Int>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker(title, selection: value) {
+                ForEach(values, id: \.self) { n in
+                    Text(prefix + String(n)).tag(n)
+                }
+            }.pickerStyle(.menu).labelsHidden().accessibilityLabel(prefix + " " + title)
+        }
+    }
+
+    var body: some View {
+        let range = ForgeRange(a,b,x,y)
+        DisclosureGroup("Выбрать диапазон чипов и iOS") {
+            VStack(alignment: .leading, spacing: 8) {
+                menu("Чип от", "A", Array(11...19), $a)
+                menu("Чип до", "A", Array(11...19), $b)
+                Divider()
+                menu("Система от", "iOS ", [16,17,18,26,27], $x)
+                menu("Система до", "iOS ", [16,17,18,26,27], $y)
+                Text(range.summary).font(.headline)
+                if range.chips.lowerBound < 14 {
+                    Text("Для A11–A13 нужен другой движок. Текущий требует Metal 4 и чип от A14.").foregroundStyle(.orange)
+                }
+                if range.systems.lowerBound < 26 {
+                    Text("Для запуска игры нужна iOS 26 или новее.").foregroundStyle(.orange)
+                }
+                if range.supported {
+                    Text("Минимальные требования соблюдены. Запуск игры зависит от памяти, профиля и подписи.")
+                }
+                Text("Границы можно выбирать в любом порядке. Проверка не меняет IPA и не ограничивает установку на новые устройства. Кнопка выше запускает обычную сборку.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button(built ? "Пересобрать после проверки" : "Собрать после проверки", action: start)
+                    .buttonStyle(.borderedProminent).disabled(!enabled || !range.supported)
+            }.padding(.top, 8)
+        }.font(.subheadline)
     }
 }

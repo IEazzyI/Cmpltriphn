@@ -60,3 +60,20 @@ enum ForgeRules {
         return data
     }
 }
+
+struct ForgeRange {
+    let chips: ClosedRange<Int>
+    let systems: ClosedRange<Int>
+    init(_ a: Int, _ b: Int, _ x: Int, _ y: Int) {
+        chips = min(a,b)...max(a,b)
+        systems = min(x,y)...max(x,y)
+    }
+    var supported: Bool { chips.lowerBound >= 14 && systems.lowerBound >= 26 }
+    var summary: String {
+        func label(_ r: ClosedRange<Int>, _ prefix: String) -> String {
+            let first = prefix + String(r.lowerBound)
+            return r.lowerBound == r.upperBound ? first : first + "–" + prefix + String(r.upperBound)
+        }
+        return label(chips, "A") + " · " + label(systems, "iOS ")
+    }
+}
