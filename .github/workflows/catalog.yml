@@ -16,5 +16,5 @@ jobs:
           python3 -m venv /tmp/ru
           /tmp/ru/bin/pip install -q ctranslate2 sentencepiece
           /tmp/ru/bin/pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
-          /tmp/ru/bin/pip install -q "transformers==4.48.3" sacremoses
+          /tmp/ru/bin/pip install -q "transformers==4.57.3" sacremoses
           /tmp/ru/bin/python -u Build/draft.py
