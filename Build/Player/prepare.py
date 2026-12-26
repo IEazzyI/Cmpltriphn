@@ -36,11 +36,23 @@ def assembly():
             yield f'.section {seg},{sect},regular,no_dead_strip\n.p2align {align}\n.space {size}\n'
 
 
+def patch_loader(dm):
+    # Reuse the pinned host's locked lookup, including forced SDK bindings.
+    host = dm / 'host'
+    legacy = host / 'loader_legacy.inc'
+    modern = (host / 'loader.c').read_text()
+    start = modern.index('void *guest_lookup_symbol(const char *name) {')
+    routine = modern[start:modern.index('\n}', start)+2]
+    anchor = 'static void force_check(void) {'
+    legacy.write_text(once(legacy.read_text(), anchor, routine + '\n' + anchor))
+
+
 def prepare(root):
     dm = root / 'dm'
     profile = (dm / 'games' / TID / 'game.tsv').read_text()
     if 'modules\tmain sdk\n' not in profile or 'build\tv589824\t' not in profile:
         raise ValueError('Wrong Classic game profile')
+    patch_loader(dm)
     vk = dm / 'gfx/vk/legacy/hle_vk_legacy.inc'
     vk.write_text(patch_vk(vk.read_text()))
     gen = dm / 'ios/Gen'
