@@ -21,8 +21,9 @@ import CryptoKit
         let payload = Data("NX-test-file".utf8)
         try payload.write(to:input.appendingPathComponent("resource.bin"))
         let result = try ForgePort.prepare(input,target:out)
-        precondition(result)
-        _ = try ForgePort.prepare(input,target:out)
+        precondition(result?.pathExtension == "nup")
+        let reused = try ForgePort.prepare(input,target:out)
+        precondition(reused == result)
         let files = try fm.contentsOfDirectory(at:out,includingPropertiesForKeys:nil)
         precondition(files.count == 1 && files[0].pathExtension == "nup")
         let bytes = try Data(contentsOf:files[0])
@@ -44,7 +45,7 @@ import CryptoKit
         do { _ = try ForgePort.prepare(exe,target:out); fatalError("invalid size") }
         catch is ForgePort.Problem {}
         let other = try ForgePort.prepare(input.appendingPathComponent("resource.bin"),target:out)
-        precondition(!other)
+        precondition(other == nil)
         print("Port import checks passed")
     }
 }

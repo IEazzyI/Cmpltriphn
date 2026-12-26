@@ -183,7 +183,7 @@ enum ForgePort {
             }
             return id
         }
-        func write(_ target: URL, id: Int, title: String) throws {
+        func write(_ target: URL, id: Int, title: String) throws -> URL {
             let fm = FileManager.default
             try fm.createDirectory(at:target,withIntermediateDirectories:true)
             let temp = target.appendingPathComponent(UUID().uuidString+".partial")
@@ -244,14 +244,15 @@ enum ForgePort {
             let dest = target.appendingPathComponent(title + String(format:" [%016llX] ",UInt64(id))+fingerprint+".nup")
             if fm.fileExists(atPath:dest.path) {
                 let prior = try Part(dest)
-                if prior.length == (try header.number(64,8)), try prior.read(0,128) == header { return }
+                if prior.length == (try header.number(64,8)), try prior.read(0,128) == header { return dest }
                 throw Problem("Файл порта повреждён. Перемести его из папки games и повтори импорт.")
             }
             try fm.moveItem(at:temp,to:dest)
+            return dest
         }
     }
 
-    static func prepare(_ url:URL, target:URL) throws -> Bool {
+    static func prepare(_ url:URL, target:URL) throws -> URL? {
         let fm = FileManager.default
         let scope = url.startAccessingSecurityScopedResource()
         defer { if scope { url.stopAccessingSecurityScopedResource() } }
@@ -259,7 +260,7 @@ enum ForgePort {
         var tree = Tree()
         var id: Int
         if !folder {
-            guard url.pathExtension.lowercased() == "nro" else { return false }
+            guard url.pathExtension.lowercased() == "nro" else { return nil }
             id = try tree.nro(Part(url))
         } else {
             var files = [([String],URL)]()
@@ -276,7 +277,7 @@ enum ForgePort {
             try walk(url,[])
             let mains = files.filter { $0.0.last == "main" && $0.0.dropLast().last?.lowercased() == "exefs" }
             let ports = files.filter { $0.1.pathExtension.lowercased() == "nro" }
-            if mains.isEmpty && ports.isEmpty { return false }
+            if mains.isEmpty && ports.isEmpty { return nil }
             guard mains.count == 1 || (mains.isEmpty && ports.count == 1) else {
                 throw Problem("Найдено несколько игр. Выбери папку одной игры.")
             }
@@ -316,7 +317,6 @@ enum ForgePort {
         }
         let name = folder ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         let title = String(name.filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" }.prefix(36))
-        try tree.write(target,id:id,title:title.isEmpty ? "Игра" : title)
-        return true
+        return try tree.write(target,id:id,title:title.isEmpty ? "Игра" : title)
     }
 }

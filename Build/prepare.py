@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 
 def replace_once(path, old, new):
@@ -184,7 +184,8 @@ def ui(base):
                         let prepared = try await Task.detached(priority: .userInitiated) {
                             try ForgePort.prepare(url, target: destination)
                         }.value
-                        if prepared {
+                        if let prepared {
+                            library.registerPicked(prepared)
                             shelf.notice = "Игра добавлена. Совместимость порта проверяется при сборке и запуске."
                         } else {
                             shelf.notice = nil
