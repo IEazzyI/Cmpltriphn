@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.6.2"
+VERSION = "0.7.0"
 
 
 def replace_once(path, old, new):
@@ -174,6 +174,33 @@ def ui(base):
     for key, old, new in (("library","Bibliothèque","Игры"),("settings","Réglages","Настройки"),("build","Build","Сборка")):
         replace_once(root, f'case .{key}: "{old}"', f'case .{key}: "{new}"')
     build = app/"Build/BuildView.swift"
+    replace_once(build, """            library.registerPicked(url)
+            games.scan()
+            library.refresh()""", """            if url.pathExtension.lowercased() == "nro" || url.hasDirectoryPath {
+                shelf.notice = "Проверка игры и подготовка ресурсов…"
+                let destination = Engine.gamesDir
+                Task { @MainActor in
+                    do {
+                        let prepared = try await Task.detached(priority: .userInitiated) {
+                            try ForgePort.prepare(url, target: destination)
+                        }.value
+                        if prepared {
+                            shelf.notice = "Игра добавлена. Совместимость порта проверяется при сборке и запуске."
+                        } else {
+                            shelf.notice = nil
+                            library.registerPicked(url)
+                        }
+                        games.scan()
+                        library.refresh()
+                    } catch {
+                        shelf.notice = "Не удалось добавить игру. " + error.localizedDescription
+                    }
+                }
+            } else {
+                library.registerPicked(url)
+                games.scan()
+                library.refresh()
+            }""")
     replace_once(build, "    @State private var activeTab:", """    @State private var advanced = false
     @State private var activeTab:""")
     replace_once(build, "                header(local: all.count", """                if !advanced {

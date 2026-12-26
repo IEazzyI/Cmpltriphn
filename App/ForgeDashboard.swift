@@ -102,7 +102,7 @@ struct ForgeDashboard: View {
         VStack(alignment: .leading, spacing: 15) {
             Text("1. Выбери файлы").font(.title3.bold())
             if !library.keysPresent {
-                Text("Для NSP, XCI и NSZ добавь prod.keys со своей консоли. Для NUP ключи не нужны.")
+                Text("Для NSP, XCI и NSZ добавь prod.keys со своей консоли. Для NUP и портов ключи не нужны.")
                     .font(.subheadline).fixedSize(horizontal: false, vertical: true)
             }
             Button(action: pick) {
@@ -111,7 +111,7 @@ struct ForgeDashboard: View {
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
                 .disabled(loadingKeys || chain.running || IPAExport.isExporting)
                 .accessibilityIdentifier("forge-import")
-            Text("Выбери основную игру. Обновление и дополнения можно добавить сразу.")
+            Text("Выбери образ игры, файл NRO или папку порта со всеми ресурсами. Формат определится автоматически.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button { pickingKeys = true } label: {
@@ -332,7 +332,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.6.2") {
+                Section("NXForgeGG 0.7.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }
