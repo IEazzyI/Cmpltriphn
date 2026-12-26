@@ -20,7 +20,7 @@ env:
   IPHONEOS_DEPLOYMENT_TARGET: '26.0'
 jobs:
   device:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -121,7 +121,7 @@ jobs:
       - name: Verify embedded Classic player
         run: test -s .work/stage/Payload/NXForgeGG.app/Classic/0100535012974000/player.z
   checks:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
