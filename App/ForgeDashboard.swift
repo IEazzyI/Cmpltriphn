@@ -332,14 +332,12 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.6.1") {
+                Section("NXForgeGG 0.6.2") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
-                    Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")
                 }
                 Section("Исходники и лицензии") {
                     Link("NXForgeGG", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn")!)
-                    Link("iBuilderNX · Absenti", destination: URL(string: "https://github.com/Absenti/iBuilder/tree/v0.2.6")!)
                     Link("Компоненты и авторы", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn/tree/main/Licenses")!)
                 }
             }.navigationTitle("О компиляторе").navigationBarTitleDisplayMode(.inline)
@@ -394,6 +392,9 @@ private struct ForgeRangeCheck: View {
                 menu("Система до", "iOS ", [16,17,18,26,27], $y)
                 Text(range.summary.replacingOccurrences(of: "iOS 16", with: "iOS 16.1")).font(.headline)
                 if classic {
+                    if range.chips.contains(13) {
+                        Text("Для iPhone 11 выбери A13 и минимум iOS 16.1 или 17.0 в зависимости от установленной системы. Запуск на устройстве пока не подтверждён.").font(.footnote)
+                    }
                     Text("На iPhone • Hades 1.0.38233 (v589824)").font(.headline)
                     Text("Экспериментальный плеер. Для A11 выбери iOS 16.1. Верхняя граница не запрещает установку на новые устройства. Запуск на A11 не проверен.")
                     if let target = ClassicTarget.resolve(range) {

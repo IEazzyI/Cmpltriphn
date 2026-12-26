@@ -142,7 +142,7 @@
   "Impossible de préparer les logs.": "Не удалось подготовить журнал.",
   "Vous avez un problème ? N'hésitez pas à envoyer vos logs pour aider à améliorer l'app (sans données privées).": "Встретимся с проблемой? Не стесняйтесь отправлять ваши журналы, чтобы помочь усовершенствовать приложение (без личных данных).",
   "…": "...",
-  "Ce jeu n'est pas intégré à l'app : son profil a été deviné. Avec les Profils en ligne, l'app peut récupérer son vrai profil sur GitHub (seedds/nxnative), puis le rebuild l'utilise.": "Эта игра не встроена в приложение: её профиль был угадан. С онлайн-профилями приложение может получить свой реальный профиль от GitHub (сейдены/nxnative), и следующее восстановление использует его.",
+  "Ce jeu n'est pas intégré à l'app : son profil a été deviné. Avec les Profils en ligne, l'app peut récupérer son vrai profil sur GitHub (seedds/nxnative), puis le rebuild l'utilise.": "Настройки игры подобраны автоматически. Включи «Профили в сети» и пересобери игру, чтобы применить доступный профиль.",
   "Désactivé : Quitter arrête le jeu et te ramène dans iBuilderNX (rouvrir l'app pour lancer un autre jeu). Activé : Quitter ferme l'app, comme avant.": "Выключите: Остановите игру и вернётесь в NXForgeGG (откройте приложение для начала другой игры). Включите: Закройте приложение, как и прежде.",
   "Fermer l'app en quittant un jeu": "Закрыть приложение при выходе из игры",
   "Le jeu s'arrête et tu reviens dans iBuilderNX. Pour lancer un autre jeu ensuite, il faudra fermer puis rouvrir l'app.": "Игра прекращается, и вы возвращаетесь в NXForgeGG. Чтобы начать новую игру после, закрыть и вновь открыть приложение.",

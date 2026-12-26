@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 
 
 def replace_once(path, old, new):
@@ -127,6 +127,16 @@ def strings(loc):
         '"Optimiser le stockage dans ${applicationName}" = "Освободить место в ${applicationName}";\n'
         '"Préparer les shaders dans ${applicationName}" = "Подготовить шейдеры в ${applicationName}";\n'
         '"Vérifier l\'export IPA dans ${applicationName}" = "Проверить экспорт IPA в ${applicationName}";\n')
+    # Change only displayed values, never the lookup keys or identifiers used by the engine.
+    for table in loc.glob("*.lproj/*.strings"):
+        if table.parent == ru:
+            continue
+        def display(m):
+            value = m[2].replace("ibuilder_create", "NXForgeGG").replace("dev.ibuildernx.game", ID+".game")
+            value = re.sub(r"(?i)\biBuilder(?:NX)?\b", "NXForgeGG", value)
+            value = re.sub(r"(?i)\b(?:seedds/)?(?:nxnative|nx2apple|hc-nv2msl)\b", "Classic", value)
+            return m[1]+value+'";'
+        table.write_text(re.sub(r'^("(?:[^"\\]|\\.)*"\s*=\s*")(.*)";$', display, table.read_text(), flags=re.M))
     print(f"Russian overrides: {len(seen)}")
 
 

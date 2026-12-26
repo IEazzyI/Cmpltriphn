@@ -317,6 +317,6 @@
   "Commit": "Коммит",
   "Compare-la, en entier, avec celle que l'éditeur t'a donnée par un autre canal (`hc-ota-host fingerprint`). Une signature valide prouve seulement que le moteur vient du détenteur de cette clé, pas que cette clé est honnête.": "Сравните его полностью с тем, что издатель дал вам по другому каналу (отпечатки пальцев привода) действительный знак только доказывает, что движок принадлежит держателю этого ключа, а не то, что этот ключ честен.",
   "Compatibilité & Profils": "Совместимость и профили",
-  "Compatibilité iBuilderNX vs NXNative": "Совместимость NXForgeGG и NXNative",
+  "Compatibilité iBuilderNX vs NXNative": "Совместимость движков",
   "Compatible SideStore (< 4 Go)": "Готово для SideStore (< 4 ГБ)"
 }

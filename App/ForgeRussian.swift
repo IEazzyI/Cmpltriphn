@@ -31,6 +31,11 @@ enum ForgeRussian {
 
     static func display(_ text: String) -> String {
         var result = text
+            .replacingOccurrences(of: "seedds/nxnative", with: "сетевой профиль")
+            .replacingOccurrences(of: "ibuilder_create", with: "инициализация")
+            .replacingOccurrences(of: "ibuilder_run_chain", with: "сборка")
+            .replacingOccurrences(of: #"(?i)\biBuilder(?:NX)?\b"#, with: "NXForgeGG", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\b(?:nxnative|nx2apple|hc-nv2msl)\b"#, with: "движок", options: .regularExpression)
         for (source, translation) in phrases where result.contains(source) {
             result = result.replacingOccurrences(of: source, with: translation)
         }
