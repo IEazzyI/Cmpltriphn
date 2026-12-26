@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 
 
 def replace_once(path, old, new):
@@ -173,10 +173,17 @@ def ui(base):
                  "private let tabs: [RootView.Tab] = [.build, .library, .settings]")
     for key, old, new in (("library","Bibliothèque","Игры"),("settings","Réglages","Настройки"),("build","Build","Сборка")):
         replace_once(root, f'case .{key}: "{old}"', f'case .{key}: "{new}"')
+    picker = app/"System/PickerPresenter.swift"
+    replace_once(picker, "                guard let adopted = TemporaryImportCleanup.adopt(url)", """                let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                if folder || url.pathExtension.lowercased() == "nro" {
+                    handler?(url)
+                    continue
+                }
+                guard let adopted = TemporaryImportCleanup.adopt(url)""")
     build = app/"Build/BuildView.swift"
     replace_once(build, """            library.registerPicked(url)
             games.scan()
-            library.refresh()""", """            if url.pathExtension.lowercased() == "nro" || url.hasDirectoryPath {
+            library.refresh()""", """            if url.pathExtension.lowercased() == "nro" || url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 shelf.notice = "Проверка игры и подготовка ресурсов…"
                 let destination = Engine.gamesDir
                 Task { @MainActor in
