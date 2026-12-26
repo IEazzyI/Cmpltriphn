@@ -3,7 +3,7 @@ import ctranslate2,sentencepiece
 def read(url):return urllib.request.urlopen(url,timeout=90).read()
 import subprocess
 from huggingface_hub import snapshot_download
-path=snapshot_download("Helsinki-NLP/opus-mt-en-ru",allow_patterns=["*.json","*.spm","pytorch_model.bin"])
+path=snapshot_download("Helsinki-NLP/opus-mt-en-ru",revision="bb09c99d180016eac6819df3dae68edb1690fdee",allow_patterns=["*.json","*.spm","pytorch_model.bin"])
 ctranslate2.converters.TransformersConverter(path).convert("/tmp/ct",quantization="int8")
 sp=sentencepiece.SentencePieceProcessor(model_file=path+"/source.spm")
 ru=sentencepiece.SentencePieceProcessor(model_file=path+"/target.spm")
