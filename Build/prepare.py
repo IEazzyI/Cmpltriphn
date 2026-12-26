@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 
 def replace_once(path, old, new):
@@ -93,6 +93,11 @@ def classic_export(base):
 
 def strings(loc):
     translations = json.loads((ROOT/"App/Russian.json").read_text())
+    for part in sorted((ROOT/"App").glob("Russian-*.json")):
+        extra = json.loads(part.read_text())
+        if extra.keys() & translations.keys():
+            raise ValueError(f"Duplicate Russian keys in {part}")
+        translations.update(extra)
     ru = loc/"ru.lproj"
     ru.mkdir(exist_ok=True)
     # Start with complete tables so secondary controls never fall back to raw keys.
@@ -104,11 +109,11 @@ def strings(loc):
         key, raw = m.groups()
         if key in translations:
             new = translations[key]
-            if re.findall(r"%[\w$]*[@a-zA-Z]", key) != re.findall(r"%[\w$]*[@a-zA-Z]", new):
+            if re.findall(r"%(?:[0-9]+\$)?(?:lld|ld|d|@|u|f|s|%)", key) != re.findall(r"%(?:[0-9]+\$)?(?:lld|ld|d|@|u|f|s|%)", new):
                 raise ValueError(f"Format specifiers changed for {key}")
             seen.add(key)
             return f'"{key}" = {json.dumps(new, ensure_ascii=False)};'
-        return f'"{key}" = "{raw.replace("iBuilderNX", "NXForgeGG").replace("dev.ibuildernx.game", ID+".game")}";'
+        raise ValueError(f"Missing Russian translation: {key}")
     original = (en/"Localizable.strings").read_text()
     result = re.sub(r'^"((?:[^"\\]|\\.)*)" = "(.*)";$', translated, original, flags=re.M)
     if set(translations) != seen:
@@ -172,6 +177,8 @@ def ui(base):
     replace_once(build, "                    transfersContent(downloading: downloading, cloudOnly: cloudOnly)",
                  "                    transfersContent(downloading: downloading, cloudOnly: cloudOnly)\n                }")
     replace_once(build, '        if want == "transfers" {', '        advanced = true\n        if want == "transfers" {')
+    replace_once(build, r' : lines.joined(separator: "\n")))',
+                 r' : ForgeRussian.display(lines.joined(separator: "\n"))))')
     theme = app/"App/Theme.swift"
     for name, old, new in [("ground","0E0E12","080B0D"),("surface","19191F","161A1C"),
                            ("raised","25252B","252B2C"),("sheet","121217","101416"),

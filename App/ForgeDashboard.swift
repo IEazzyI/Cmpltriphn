@@ -111,7 +111,7 @@ struct ForgeDashboard: View {
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
                 .disabled(loadingKeys || chain.running || IPAExport.isExporting)
                 .accessibilityIdentifier("forge-import")
-            Text("Выбери основную игру. Обновление и DLC можно добавить сразу.")
+            Text("Выбери основную игру. Обновление и дополнения можно добавить сразу.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button { pickingKeys = true } label: {
@@ -282,7 +282,7 @@ private struct ForgeRunCard: View {
                     ReactorGauge(fraction:f, value:f.formatted(.percent.precision(.fractionLength(0))), caption:"Этап \(chain.stageIndex) из \(chain.stageCount)",large:true)
                         .frame(maxWidth:.infinity)
                 } else { ProgressView() }
-                Text(chain.stageText).font(.footnote).foregroundStyle(.secondary)
+                Text(ForgeRussian.display(chain.stageText)).font(.footnote).foregroundStyle(.secondary)
                 HStack {
                     Button("Пауза") { chain.stop(cancel: false) }.disabled(chain.stopRequest > 0)
                     Spacer()
@@ -291,17 +291,17 @@ private struct ForgeRunCard: View {
             } else if chain.lastRC == 0 {
                 Text("Выбери «Экспорт IPA» на карточке собранной игры.").font(.footnote)
             } else if !chain.lastResult.isEmpty {
-                Text(LogRedactor.redact(chain.lastResult)).font(.footnote).textSelection(.enabled)
+                Text(ForgeRussian.display(LogRedactor.redact(chain.lastResult))).font(.footnote).textSelection(.enabled)
             }
             if let skipped = chain.lines.last(where: { $0.contains("nup: DLC") && $0.contains("пропущено") }) {
-                Text(LogRedactor.redact(skipped)).font(.footnote).foregroundStyle(.orange)
+                Text(ForgeRussian.display(LogRedactor.redact(skipped))).font(.footnote).foregroundStyle(.orange)
             }
             if !chain.running, let rc = chain.lastRC, rc != 0,
                let detail = chain.lines.last(where: { $0.contains("FAILED:") || $0.contains("LZ4B:") }) {
-                Text(LogRedactor.redact(String(detail.suffix(400)))).font(.footnote)
+                Text(ForgeRussian.display(LogRedactor.redact(String(detail.suffix(400))))).font(.footnote)
                     .foregroundStyle(.orange).textSelection(.enabled)
             } else if let last = chain.lines.last {
-                Text(LogRedactor.redact(String(last.suffix(400)))).font(.caption.monospaced())
+                Text(ForgeRussian.display(LogRedactor.redact(String(last.suffix(400))))).font(.caption.monospaced())
                     .foregroundStyle(.secondary).lineLimit(3)
             }
         }.forgeCard()
@@ -332,7 +332,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.6.0") {
+                Section("NXForgeGG 0.6.1") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                     Text("Сборка 0.2.6 iBuilderNX • nxnative / NX2Apple")
@@ -379,7 +379,7 @@ private struct ForgeRangeCheck: View {
             VStack(alignment: .leading, spacing: 8) {
                 Picker("Движок", selection: $classic) {
                     Text("Основной").tag(false)
-                    Text("Classic").tag(true)
+                    Text("Для старых iPhone").tag(true)
                 }.pickerStyle(.segmented)
                     .onChange(of: classic) { _, selected in
                         a = selected ? 11 : 14
@@ -398,14 +398,14 @@ private struct ForgeRangeCheck: View {
                     Text("Экспериментальный плеер. Для A11 выбери iOS 16.1. Верхняя граница не запрещает установку на новые устройства. Запуск на A11 не проверен.")
                     if let target = ClassicTarget.resolve(range) {
                         if !FileManager.default.fileExists(atPath: Bundle.main.bundleURL.appendingPathComponent("Classic/0100535012974000/player.z").path) {
-                            Text("В этой сборке нет плеера Classic.").foregroundStyle(.orange)
+                            Text("В этой сборке нет движка для старых iPhone.").foregroundStyle(.orange)
                         } else if let title, title.uppercased() != ClassicTarget.title {
-                            Text("Для этой игры пока нет локального профиля Classic.").foregroundStyle(.orange)
+                            Text("Для этой игры пока нет профиля для старых iPhone.").foregroundStyle(.orange)
                         } else if built {
-                            Button("Экспорт Classic для iOS " + target.rawValue + "+") { export(target) }
+                            Button("Экспорт для iOS " + target.rawValue + "+") { export(target) }
                                 .buttonStyle(.borderedProminent).disabled(busy)
                         } else {
-                            Text("Сначала подготовь модули игры, затем открой Classic и выбери экспорт.")
+                            Text("Сначала подготовь модули игры, затем открой «Для старых iPhone» и выбери экспорт.")
                             Button("Подготовить модули") { start() }
                                 .buttonStyle(.bordered).disabled(!enabled)
                         }
@@ -416,7 +416,7 @@ private struct ForgeRangeCheck: View {
                             Link("Инструкция", destination: URL(string: "https://github.com/IEazzyI/Cmpltriphn/blob/main/Classic.md")!)
                         }
                     } else {
-                        Text(range.chips.lowerBound == 11 ? "Для A11 нужна нижняя граница iOS 16.1." : "Для Classic выбери нижнюю границу 16.1 или 17.").foregroundStyle(.orange)
+                        Text(range.chips.lowerBound == 11 ? "Для A11 нужна нижняя граница iOS 16.1." : "Для старых iPhone выбери нижнюю границу 16.1 или 17.").foregroundStyle(.orange)
                     }
                 } else {
                 if range.chips.lowerBound < 14 {

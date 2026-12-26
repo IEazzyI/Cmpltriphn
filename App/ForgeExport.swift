@@ -22,7 +22,7 @@ struct ForgeExport: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Text(game.name).font(.title2.bold())
                     if let target = classicTarget {
-                        Text("Classic • iOS " + target.rawValue + "+").font(.headline)
+                        Text("Для старых iPhone • iOS " + target.rawValue + "+").font(.headline)
                         Text("Отдельный IPA без подписи. Основная сборка и её сохранения останутся на месте. Для запуска нужна подпись.").font(.footnote)
                     }
                     if let file = writer.result {
@@ -32,13 +32,13 @@ struct ForgeExport: View {
                     } else if loading {
                         ProgressView("Проверяем файлы игры…")
                     } else if let error = writer.planError {
-                        Label(error, systemImage: "exclamationmark.triangle")
+                        Label(ForgeRussian.display(error), systemImage: "exclamationmark.triangle")
                         Button("Повторить") { Task { await load() } }
                     } else if let plan = writer.plan {
                         planView(plan)
                     }
                     if let error = issue ?? writer.failure {
-                        Text(error).foregroundStyle(.orange).textSelection(.enabled)
+                        Text(ForgeRussian.display(error)).foregroundStyle(.orange).textSelection(.enabled)
                     }
                     if classicTarget == nil && !loading && !writer.running && writer.result == nil {
                         Button("Другие варианты экспорта") { advanced = true }
@@ -120,10 +120,10 @@ struct ForgeExport: View {
         Text("IPA без подписи. При установке подпиши приложение и вложенные библиотеки.")
             .font(.footnote).foregroundStyle(.secondary)
         ForEach(Array(p.warnings.enumerated()), id: \.offset) { row in
-            Text(row.element).font(.footnote).foregroundStyle(.orange)
+            Text(ForgeRussian.display(row.element)).font(.footnote).foregroundStyle(.orange)
         }
         if let reason = blocker(p, free: available) {
-            Text(reason).foregroundStyle(.orange)
+            Text(ForgeRussian.display(reason)).foregroundStyle(.orange)
             Button("Обновить расчёт") { Task { await load() } }
         } else {
             Button { start() } label: {
@@ -136,7 +136,7 @@ struct ForgeExport: View {
     private var progress: some View {
         VStack(alignment: .leading, spacing: 16) {
             let f = ForgeRules.fraction(writer.fraction)
-            LabeledContent(writer.phase, value: f.formatted(.percent.precision(.fractionLength(0))))
+            LabeledContent(ForgeRussian.display(writer.phase), value: f.formatted(.percent.precision(.fractionLength(0))))
             ProgressView(value: f)
             Text("Оставь приложение открытым до завершения экспорта.").foregroundStyle(.secondary)
             Button("Отменить экспорт", role: .destructive) { writer.cancel() }
@@ -159,7 +159,7 @@ struct ForgeExport: View {
                     .buttonStyle(.borderedProminent)
             }
             ForEach(Array(writer.resultNotes.enumerated()), id: \.offset) { entry in
-                Text(entry.element).font(.footnote).foregroundStyle(.secondary)
+                Text(ForgeRussian.display(entry.element)).font(.footnote).foregroundStyle(.secondary)
             }
         }.task(id: file) {
             let expected = game.id
