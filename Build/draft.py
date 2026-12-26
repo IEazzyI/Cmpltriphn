@@ -11,5 +11,5 @@ model=ctranslate2.Translator("/tmp/ct",compute_type="int8",intra_threads=3)
 rows=json.load(open('Build/rows.json'))
 for start in range(0,len(rows),32):
     batch=rows[start:start+32]
-    out=model.translate_batch([sp.encode(x,out_type=str) for x in batch],beam_size=2,max_decoding_length=600,max_input_length=600)
+    out=model.translate_batch([sp.encode(x,out_type=str)+['</s>'] for x in batch],beam_size=2,max_decoding_length=240,max_input_length=500,no_repeat_ngram_size=5)
     for n,h in enumerate(out):print('RUROW',start+n,json.dumps(ru.decode(h.hypotheses[0]),ensure_ascii=False))
