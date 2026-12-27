@@ -252,7 +252,18 @@ enum ForgePort {
         }
     }
 
-    static func prepare(_ url:URL, target:URL) throws -> URL? {
+    struct Receipt: Equatable {
+        let archive: URL
+        let resourceCount: Int
+        let resourceBytes: Int64
+
+        var summary: String {
+            let size = ByteCountFormatter.string(fromByteCount: resourceBytes, countStyle: .file)
+            return "Пакет готов — " + archive.lastPathComponent + "\nФайлов ресурсов: " + String(resourceCount) + " · " + size
+        }
+    }
+
+    static func prepare(_ url:URL, target:URL) throws -> Receipt? {
         let fm = FileManager.default
         let scope = url.startAccessingSecurityScopedResource()
         defer { if scope { url.stopAccessingSecurityScopedResource() } }
@@ -317,6 +328,16 @@ enum ForgePort {
         }
         let name = folder ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         let title = String(name.filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" }.prefix(36))
-        return try tree.write(target,id:id,title:title.isEmpty ? "Игра" : title)
+        let archive = try tree.write(target,id:id,title:title.isEmpty ? "Игра" : title)
+        var pending = [2] // RomFS root
+        var count = 0
+        var bytes: Int64 = 0
+        while let index = pending.popLast() {
+            let dir = tree.dirs[index]
+            pending.append(contentsOf: dir.dirs.values)
+            count += dir.files.count
+            for part in dir.files.values { bytes += Int64(part.length) }
+        }
+        return Receipt(archive:archive,resourceCount:count,resourceBytes:bytes)
     }
 }
