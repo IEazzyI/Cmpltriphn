@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 
 def replace_once(path, old, new):
@@ -20,6 +20,25 @@ def replace_once(path, old, new):
 
 
 def native(base):
+    profile = base/"crates/ibuilder-profile/src"
+    replace_once(profile/"facts.rs", '''let mut magic = [0u8; 4];
+        let ok = File::open(&p)?.read(&mut magic)? == 4 && &magic == b"NSO0";''', '''let mut magic = [0u8; 20];
+        let n = File::open(&p)?.read(&mut magic)?;
+        let ok = n >= 4 && &magic[..4] == b"NSO0" || n == 20 && &magic[16..20] == b"NRO0";''')
+    replace_once(profile/"derive.rs", '(&head[..4] == b"NSO0").then', '(&head[..4] == b"NSO0" || &head[16..20] == b"NRO0").then')
+    replace_once(profile/"nso.rs", '''            return fmt_err(format!(
+                "{name}: NRO modules are not supported by this loader (profile derivation reads ExeFS NSOs only)"
+            ));''', '''            if head.len() < 128 {
+                return fmt_err(format!("{name}: truncated NRO header"));
+            }
+            let size = u32le(&head, 24) as usize;
+            if size < 128 || size as u64 > len || size as u64 > ibuilder_nso::MAX_IMAGE_SIZE as u64 {
+                return fmt_err(format!("{name}: invalid NRO image size"));
+            }
+            let mut bytes = vec![0; size];
+            src.read_at(0, &mut bytes)?;
+            let m = ibuilder_nso::load(&bytes, name).map_err(|e| Error::Format(e.0))?;
+            return Ok(Module { image: m.image, segments: m.segments.map(|(o,n)| (u64::from(o),u64::from(n))), bss: m.bss, build_id: m.build_id });''')
     crate = base/"crates/ibuilder-nup"
     shutil.copyfile(ROOT/"Build/lz4b.rs", crate/"src/lz4b.rs")
     replace_once(crate/"Cargo.toml", "[dependencies]", "[dependencies]\nlz4_flex.workspace = true")
