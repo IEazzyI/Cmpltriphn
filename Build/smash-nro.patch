@@ -1,0 +1,271 @@
+diff -ur before/crates/ibuilder-cli/src/adapters.rs after/crates/ibuilder-cli/src/adapters.rs
+--- before/crates/ibuilder-cli/src/adapters.rs	2026-12-28 12:40:13.697109217 -0500
++++ after/crates/ibuilder-cli/src/adapters.rs	2026-12-28 12:40:14.326378071 -0500
+@@ -349,6 +349,78 @@
+         }
+         Ok(())
+     }
++    fn romfs_files(&self, romfs: &Path, v: &View<'_>) -> Result<Option<Vec<RomfsFile>>> {
++        #[cfg(feature = "shadersplit")]
++        {
++            use ibuilder_shadersplit::image::{ImageFile, Loc, is_image, walk_dir};
++            use ibuilder_shadersplit::source::{FileSource, Source};
++
++            struct LocRead(Loc);
++            impl RomfsRead for LocRead {
++                fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
++                    match &self.0 {
++                        Loc::Image {
++                            file,
++                            off: base,
++                            len,
++                        } => {
++                            if off >= *len || buf.is_empty() {
++                                return Ok(0);
++                            }
++                            let n = buf.len().min((*len - off) as usize);
++                            file.read_at(base + off, &mut buf[..n])
++                        }
++                        Loc::Path(p, _) => FileSource::open(p)?.read_at(off, buf),
++                    }
++                }
++            }
++
++            let entries = if romfs.is_file() {
++                prepare_romfs_main(romfs, v)?;
++                if !is_image(romfs) {
++                    return Ok(None);
++                }
++                let img = Arc::new(ImageFile::open(romfs).map_err(PipelineError::failed)?);
++                img.files()
++            } else if romfs.is_dir() {
++                walk_dir(romfs)
++                    .map_err(|e| PipelineError::io(format!("walk {}", romfs.display()), e))?
++            } else {
++                return Ok(None);
++            };
++            Ok(Some(
++                entries
++                    .into_iter()
++                    .map(|e| RomfsFile {
++                        path: e.rel,
++                        len: e.loc.len(),
++                        data: Arc::new(LocRead(e.loc)),
++                    })
++                    .collect(),
++            ))
++        }
++        #[cfg(not(feature = "shadersplit"))]
++        {
++            let _ = (romfs, v);
++            Ok(None)
++        }
++    }
++
++    fn zstd_decompress(&self, data: &[u8], dict: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
++        #[cfg(feature = "shadersplit")]
++        {
++            use ibuilder_shadersplit::zstd::{Ruzstd, Zstd};
++            Ruzstd
++                .decompress(data, dict, None)
++                .map(Some)
++                .map_err(PipelineError::failed)
++        }
++        #[cfg(not(feature = "shadersplit"))]
++        {
++            let _ = (data, dict);
++            Ok(None)
++        }
++    }
+ }
+ 
+ // ---- assemble ---------------------------------------------------------------------------------------------------------------------------------------
+diff -ur before/crates/ibuilder-pipeline/src/adapters.rs after/crates/ibuilder-pipeline/src/adapters.rs
+--- before/crates/ibuilder-pipeline/src/adapters.rs	2026-12-28 12:40:13.205884588 -0500
++++ after/crates/ibuilder-pipeline/src/adapters.rs	2026-12-28 12:40:13.791332368 -0500
+@@ -57,8 +57,57 @@
+ 
+ pub trait Rewriter: Send + Sync {
+     fn rewrite(&self, req: &RewriteRequest<'_>, v: &View<'_>) -> Result<()>;
++    fn romfs_files(&self, romfs: &Path, v: &View<'_>) -> Result<Option<Vec<RomfsFile>>> {
++        let _ = (romfs, v);
++        Ok(None)
++    }
++
++    /// Decompress a Zstandard frame (optionally with a raw zstd dictionary), for `.nro.zs`/`.nro.zst` and `Pack/ZsDic.pack.zs` (`crate::nro`).
++    /// `Ok(None)`: this rewriter has no zstd decoder (compressed zstd NROs are skipped).
++    fn zstd_decompress(&self, data: &[u8], dict: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
++        let _ = (data, dict);
++        Ok(None)
++    }
++}
++
++pub trait RomfsRead: Send + Sync {
++    /// Read up to `buf.len()` bytes at `off`; fewer only at the end of the file.
++    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<usize>;
++}
++
++/// One file of a RomFS ([`Rewriter::romfs_files`]).
++#[derive(Clone)]
++pub struct RomfsFile {
++    /// The path in the RomFS, `/`-separated, no leading `/`.
++    pub path: String,
++    pub len: u64,
++    pub data: Arc<dyn RomfsRead>,
+ }
+ 
++impl RomfsFile {
++    /// `n` bytes at `off`, fewer at the end of the file.
++    pub fn read(&self, off: u64, n: usize) -> std::io::Result<Vec<u8>> {
++        let mut buf = vec![0u8; n];
++        let mut got = 0;
++        while got < n {
++            let k = self.data.read_at(off + got as u64, &mut buf[got..])?;
++            if k == 0 {
++                break;
++            }
++            got += k;
++        }
++        buf.truncate(got);
++        Ok(buf)
++    }
++}
++
++impl std::fmt::Debug for RomfsFile {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "RomfsFile({}, {} bytes)", self.path, self.len)
++    }
++}
++
++
+ // ---- stage 2 and the boot: mods ------------------------------------------------------------------------------------------------------------
+ 
+ /// What `gameapp/mods.py` raised (the Python lets some exceptions through that its own handlers do not catch: see `ibuilder-mods`'s `ModsError`): `exc` is
+diff -ur before/crates/ibuilder-pipeline/src/assemble.rs after/crates/ibuilder-pipeline/src/assemble.rs
+--- before/crates/ibuilder-pipeline/src/assemble.rs	2026-12-28 12:40:13.562445895 -0500
++++ after/crates/ibuilder-pipeline/src/assemble.rs	2026-12-28 12:40:14.148666931 -0500
+@@ -40,7 +40,37 @@
+             linked += 1;
+         }
+     }
+-    let missing = flat_missing(flat, modules);
++    let nros = crate::nro::nro_names(patched);
++    if !nros.is_empty() {
++        let src_tsv = patched.join(crate::nro::NRO_TSV);
++        let dst_tsv = flat.join(crate::nro::NRO_TSV);
++        if fs::hard_link(&src_tsv, &dst_tsv).is_err() {
++            fs::copy(&src_tsv, &dst_tsv)
++                .map_err(|e| PipelineError::io("copy nro.tsv into flat/", e))?;
++        }
++        linked += 1;
++        for n in &nros {
++            let d = patched.join(n);
++            if !is_dir(&d) {
++                return Err(PipelineError::missing(format!(
++                    "the rewrite wrote no NRO {n} in {}",
++                    d.display()
++                )));
++            }
++            for name in list_names(&d) {
++                let to = flat.join(&name);
++                if fs::hard_link(d.join(&name), &to).is_err() {
++                    fs::copy(d.join(&name), &to)
++                        .map_err(|e| PipelineError::io(format!("copy {name} into flat/"), e))?;
++                }
++                linked += 1;
++            }
++        }
++    }
++    let mut missing = flat_missing(flat, modules);
++    if !nros.is_empty() {
++        missing.extend(flat_missing(flat, &nros));
++    }
+     if !missing.is_empty() {
+         return Err(PipelineError::missing(format!(
+             "flat/ is missing {missing:?}"
+@@ -86,6 +116,7 @@
+ /// The modules a `flat/` holds (a `<module>.patched.bin` or `<module>.tr.bin` each), for a game whose profile names none: those of `listed` first, in its order, then the others, `main` first and
+ /// the rest in name order (`chain::modules_of`'s order).
+ pub fn flat_modules(flat: &Path, listed: &[String]) -> Vec<String> {
++    let nros = crate::nro::nro_names(flat);
+     let mut found: Vec<String> = list_names(flat)
+         .into_iter()
+         .filter_map(|n| {
+@@ -93,7 +124,7 @@
+                 .or_else(|| n.strip_suffix(".tr.bin"))
+                 .map(String::from)
+         })
+-        .filter(|m| !m.is_empty())
++        .filter(|m| !m.is_empty() && !nros.contains(m))
+         .collect();
+     found.sort_by(|a, b| (a != "main", a).cmp(&(b != "main", b)));
+     found.dedup();
+diff -ur before/crates/ibuilder-pipeline/src/lib.rs after/crates/ibuilder-pipeline/src/lib.rs
+--- before/crates/ibuilder-pipeline/src/lib.rs	2026-12-28 12:40:13.335520629 -0500
++++ after/crates/ibuilder-pipeline/src/lib.rs	2026-12-28 12:40:13.884978951 -0500
+@@ -67,3 +67,5 @@
+ pub use crate::chain::{ChainReport, run_chain};
+ pub use crate::ctx::{Ctx, View};
+ pub use crate::error::{PipelineError, Result};
++
++pub mod nro;
+diff -ur before/crates/ibuilder-pipeline/src/rewrite.rs after/crates/ibuilder-pipeline/src/rewrite.rs
+--- before/crates/ibuilder-pipeline/src/rewrite.rs	2026-12-28 12:40:13.445989538 -0500
++++ after/crates/ibuilder-pipeline/src/rewrite.rs	2026-12-28 12:40:13.992698222 -0500
+@@ -362,6 +362,9 @@
+         }
+         release_memory(&format!("after-rewrite-{m}"), &*ctx.log, &*ctx.mem);
+     }
++    if ctx.title_id().as_deref() == Some("01006A800016E000") {
++        rewrite_smash_modules(ctx, &out_dir)?;
++    }
+     finish_rewrite(ctx)?;
+     Ok(out_dir)
+ }
+@@ -542,3 +545,46 @@
+         );
+     }
+ }
++
++fn rewrite_smash_modules(ctx: &mut Ctx, out: &Path) -> Result<()> {
++    let romfs = ctx.cfg.get_nonempty("romfs").map(PathBuf::from)
++        .ok_or_else(|| PipelineError::missing("Не задан образ RomFS для поиска боевых модулей"))?;
++    let rewriter = ctx.adapters.rewriter.clone();
++    let files = rewriter.romfs_files(&romfs, &ctx.view())?
++        .ok_or_else(|| PipelineError::missing("Не удалось прочитать RomFS для поиска боевых модулей"))?;
++    let raw = out.join(".nro-raw");
++    rmtree(&raw);
++    let run = || -> Result<()> {
++        let decode = |data: &[u8], dict: Option<&[u8]>| {
++            rewriter.zstd_decompress(data, dict).map_err(|e| e.to_string())
++        };
++        let mut modules = crate::nro::collect_with_zstd(&files, &raw, Some(&decode))
++            .map_err(|e| PipelineError::io("Извлечение боевых модулей", e))?;
++        if let Some(dir) = ctx.title_id().and_then(|tid| table_dir(ctx, &tid)) {
++            modules.apply_optional(&crate::nro::optional_hashes_for_profile(&dir));
++        }
++        if modules.rows.is_empty() || !modules.missing.is_empty() {
++            return Err(PipelineError::missing(format!(
++                "Неполный набор боевых модулей: найдено {}, зарегистрировано {}, отсутствует {}",
++                modules.rows.len(), modules.registered, modules.missing.len())));
++        }
++        for row in &modules.rows {
++            if ctx.cancelled() { return Err(PipelineError::Cancelled); }
++            let name = &row.name;
++            let dir = out.join(name);
++            rmtree(&dir);
++            fs::create_dir_all(&dir).map_err(|e| PipelineError::io("Создание папки модуля", e))?;
++            rewriter.rewrite(&RewriteRequest {
++                src: &raw.join(format!("{name}.nro")), out_dir: &dir, module: name,
++                jobs: 1, target_aspect: None, arm32: false,
++            }, &ctx.view())?;
++        }
++        fs::copy(raw.join("nro.tsv"), out.join("nro.tsv"))
++            .map_err(|e| PipelineError::io("Сохранение таблицы боевых модулей", e))?;
++        ctx.log(&format!("Подготовлено боевых модулей: {}", modules.rows.len()));
++        Ok(())
++    };
++    let result = run();
++    rmtree(&raw);
++    result
++}

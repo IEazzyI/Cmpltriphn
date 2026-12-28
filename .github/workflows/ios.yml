@@ -76,6 +76,7 @@ jobs:
             bash scripts/build-app.sh device
           fi
           wait "$rust"
+          cargo test --locked -p ibuilder-pipeline --lib nro::tests
           cargo test --locked -p ibuilder-export --lib classic::tests
           cargo test --locked -p ibuilder-nup --lib -- lz4b::tests nup_dlc::tests
           mkdir -p build/lib/iphoneos

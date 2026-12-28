@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 
 
 def replace_once(path, old, new):
@@ -20,6 +20,8 @@ def replace_once(path, old, new):
 
 
 def native(base):
+    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/smash-nro.patch")], cwd=base, check=True)
+    shutil.copyfile(ROOT/"Build/smash_nro.rs", base/"crates/ibuilder-pipeline/src/nro.rs")
     profile = base/"crates/ibuilder-profile/src"
     replace_once(profile/"facts.rs", '''let mut magic = [0u8; 4];
         let ok = File::open(&p)?.read(&mut magic)? == 4 && &magic == b"NSO0";''', '''let mut magic = [0u8; 20];
