@@ -159,10 +159,35 @@ def strings(loc):
     print(f"Russian overrides: {len(seen)}")
 
 
+def remove_log_mail(app):
+    settings = app/"Settings/SettingsHome.swift"
+    player = app/"Player/PlayerSheets.swift"
+
+    def remove_until(path, start, end):
+        source = path.read_text()
+        first = source.index(start)
+        last = source.index(end, first + len(start))
+        replace_once(path, source[first:last], "")
+
+    remove_until(settings, '        found("Envoyer les logs")', '        found("Avancé"')
+    remove_until(settings, "/// Presents iOS Mail", "/// The legend under the storage bar")
+    remove_until(player, "                // the same report as Réglages", "                if let logsMessage")
+    for path in (settings, player):
+        for line in (
+            "import MessageUI",
+            "    @State private var buildingAirReport = false",
+            "    @State private var airMailPayload: AirReportStore.Payload?",
+            "        .sheet(item: $airMailPayload) { MailComposerSheet(payload: $0) }",
+        ):
+            replace_once(path, line + "\n", "")
+        remove_until(path, "    private func sendAirReport() {", "\n}")
+
+
 def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
+    remove_log_mail(app)
     replace_once(project, "PRODUCT_BUNDLE_IDENTIFIER: dev.ibuilder.app", "PRODUCT_BUNDLE_IDENTIFIER: "+ID)
     replace_once(project, 'MARKETING_VERSION: "0.2.6"', f'MARKETING_VERSION: "{VERSION}"')
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')
