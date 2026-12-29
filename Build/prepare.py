@@ -193,7 +193,7 @@ def ui(base):
     shutil.copyfile(ROOT/"App/ForgeTouchCamera.m", app/"App/ForgeTouchCamera.m")
     header = app/"Support/Bridging-Header.h"
     with header.open("a") as out:
-        out.write("\nvoid ForgeInstallTouchCamera(void *pad, NSString * _Nullable gameID);\n")
+        out.write("\n#import <Foundation/Foundation.h>\nvoid ForgeInstallTouchCamera(void *pad, NSString * _Nullable gameID);\n")
     replace_once(app/"External/GameScreen.swift",
                  "        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()",
                  "        ForgeInstallTouchCamera(raw, gameID)\n        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()")
