@@ -178,7 +178,7 @@ struct ForgeDashboard: View {
                     .accessibilityLabel("Параметры игры")
             }
             if let game = item.game, game.built {
-                ForgeLANSetting(gameID: game.id) { shelf.notice = $0 }
+                ForgeGameOptions(gameID: game.id)
                     .id(game.id)
                     .disabled(busy)
             }
@@ -444,22 +444,94 @@ private struct ForgeRangeCheck: View {
     }
 }
 
-private struct ForgeLANSetting: View {
+private enum ForgeOption: String, CaseIterable, Identifiable {
+    case network = "lan_play"
+    case fps = "show_fps"
+    case haptics = "phone_haptics"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .network: return "Игра по локальной сети"
+        case .fps: return "Счётчик FPS"
+        case .haptics: return "Вибрация телефона"
+        }
+    }
+}
+
+private struct ForgeGameOptions: View {
     let gameID: String
-    let report: (String) -> Void
-    @State private var enabled = false
+    @State private var open = false
 
     var body: some View {
-        Toggle("Игра по локальной сети", isOn: Binding(
-            get: { enabled },
-            set: { requested in
-                if GameSettingsFile.set(gameID, "lan_play", requested ? "1" : "0") {
-                    enabled = requested
-                } else {
-                    report("Не удалось сохранить сетевой режим игры.")
+        Button { open = true } label: {
+            Label("Настройки игры", systemImage: "slider.horizontal.3")
+        }
+        .sheet(isPresented: $open) {
+            NavigationStack {
+                Form {
+                    Section("Параметры игры") {
+                        ForEach(ForgeOption.allCases) { option in
+                            ForgeOptionRow(option: option, gameID: gameID, editingList: false)
+                        }
+                    }
+                    Section {
+                        NavigationLink("Выбрать настройки") {
+                            Form {
+                                ForEach(ForgeOption.allCases) { option in
+                                    ForgeOptionRow(option: option, gameID: gameID, editingList: true)
+                                }
+                            }
+                            .navigationTitle("Показывать в списке")
+                        }
+                    } footer: {
+                        Text("Скрытые параметры сохраняют свои значения.")
+                    }
                 }
+                .navigationTitle("Настройки игры")
+                .toolbar { Button("Готово") { open = false } }
             }
-        ))
-        .onAppear { enabled = GameSettingsFile.value(gameID, "lan_play") == "1" }
+        }
+    }
+}
+
+private struct ForgeOptionRow: View {
+    let option: ForgeOption
+    let gameID: String
+    let editingList: Bool
+    @AppStorage private var visible: Bool
+    @State private var enabled = false
+    @State private var writeFailed = false
+
+    init(option: ForgeOption, gameID: String, editingList: Bool) {
+        self.option = option
+        self.gameID = gameID
+        self.editingList = editingList
+        _visible = AppStorage(wrappedValue: true, "forge.visible.\(gameID).\(option.rawValue)")
+    }
+
+    var body: some View {
+        if editingList {
+            Toggle(option.title, isOn: $visible)
+        } else if visible {
+            Toggle(option.title, isOn: Binding(
+                get: { enabled },
+                set: { requested in
+                    if GameSettingsFile.set(gameID, option.rawValue, requested ? "1" : "0") {
+                        enabled = requested
+                    } else {
+                        writeFailed = true
+                    }
+                }
+            ))
+            .onAppear {
+                let value = GameSettingsFile.effective(gameID, option.rawValue)?.value
+                enabled = value.map { $0 == "1" } ?? (option == .haptics)
+            }
+            .alert("Не удалось сохранить настройку", isPresented: $writeFailed) {
+                Button("Закрыть") {}
+            }
+        }
     }
 }
