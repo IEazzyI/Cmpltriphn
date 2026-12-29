@@ -118,7 +118,7 @@ struct ForgeDashboard: View {
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
                 .disabled(loadingKeys || chain.running || IPAExport.isExporting)
                 .accessibilityIdentifier("forge-import")
-            Text("Выбери образ игры, файл NRO или папку порта со всеми ресурсами. Формат определится автоматически.")
+            Text("Выбери образ, NRO или папку с ресурсами. Если игр несколько, выбери файл запуска из списка.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button { pickingKeys = true } label: {
