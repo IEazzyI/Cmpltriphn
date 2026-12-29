@@ -177,6 +177,11 @@ struct ForgeDashboard: View {
                 Button { shelf.sheet = item } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                     .accessibilityLabel("Параметры игры")
             }
+            if let game = item.game, game.built {
+                ForgeLANSetting(gameID: game.id) { shelf.notice = $0 }
+                    .id(game.id)
+                    .disabled(busy)
+            }
             if let why = item.staleReason { Text(why).font(.footnote).foregroundStyle(.orange) }
             if item.state == .building {
                 Label("Идёт сборка", systemImage: "gearshape.2.fill").foregroundStyle(Theme.accent)
@@ -436,5 +441,25 @@ private struct ForgeRangeCheck: View {
                 }
             }.padding(.top, 8)
         }.font(.subheadline)
+    }
+}
+
+private struct ForgeLANSetting: View {
+    let gameID: String
+    let report: (String) -> Void
+    @State private var enabled = false
+
+    var body: some View {
+        Toggle("Игра по локальной сети", isOn: Binding(
+            get: { enabled },
+            set: { requested in
+                if GameSettingsFile.set(gameID, "lan_play", requested ? "1" : "0") {
+                    enabled = requested
+                } else {
+                    report("Не удалось сохранить сетевой режим игры.")
+                }
+            }
+        ))
+        .onAppear { enabled = GameSettingsFile.value(gameID, "lan_play") == "1" }
     }
 }
