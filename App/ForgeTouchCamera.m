@@ -13,7 +13,8 @@
 @property(nonatomic, weak) UITouch *surfaceFinger;
 @property(nonatomic) CGPoint point;
 @property(nonatomic) CGPoint output;
-@property(nonatomic) NSTimeInterval timestamp;
+@property(nonatomic) CGPoint pending;
+@property(nonatomic) CGFloat sensitivity;
 @property(nonatomic) CADisplayLink *clock;
 @end
 
@@ -22,14 +23,26 @@
     [_clock invalidate];
     _clock = nil;
     _output = CGPointZero;
+    _pending = CGPointZero;
 }
 - (void)tick:(CADisplayLink *)clock {
     UIView *pad = _pad;
     if (!pad) { [self stop]; return; }
-    if (CACurrentMediaTime() - _timestamp >= 0.035) {
+    CGPoint delta = _pending;
+    _pending = CGPointZero;
+    CGFloat distance = hypot(delta.x, delta.y);
+    if (distance > 0) {
+        NSTimeInterval frame = clock.targetTimestamp - clock.timestamp;
+        if (frame <= 0) frame = clock.duration;
+        CGFloat axis = MIN(1, distance * _sensitivity / (650 * MAX(frame, 0.001)));
+        CGFloat radius = ((CGFloat (*)(id, SEL, int))objc_msgSend)(pad, sel_registerName("stickR:"), 1);
+        // Invert the host's 10% dead zone and 80% full-tilt point.
+        CGFloat length = radius * (0.1 + 0.7 * axis);
+        _output = CGPointMake(delta.x * length / distance, delta.y * length / distance);
+    } else {
         [self stop];
-        ((void (*)(id, SEL))objc_msgSend)(pad, sel_registerName("recompute"));
     }
+    ((void (*)(id, SEL))objc_msgSend)(pad, sel_registerName("recompute"));
 }
 @end
 
@@ -51,26 +64,17 @@ static CGPoint cameraOffset(UIView *pad, SEL command, int index) {
         return CGPointZero;
     }
     CGPoint point = [finger locationInView:pad];
-    NSTimeInterval now = finger.timestamp;
     if (finger != camera.finger) {
         [camera stop];
         camera.finger = finger;
         camera.point = point;
-        camera.timestamp = now;
         return CGPointZero;
     }
-    NSTimeInterval dt = now - camera.timestamp;
-    if (dt <= 0) return camera.output;
-    CGFloat dx = point.x - camera.point.x, dy = point.y - camera.point.y;
+    CGPoint last = camera.point;
     camera.point = point;
-    camera.timestamp = now;
-    CGFloat distance = hypot(dx, dy);
-    if (distance < 0.001) { [camera stop]; return CGPointZero; }
-
-    CGFloat radius = ((CGFloat (*)(id, SEL, int))objc_msgSend)(pad, sel_registerName("stickR:"), 1);
-    CGFloat speed = MIN(1.0, distance / (MAX(dt, 1.0 / 240) * 650.0));
-    CGFloat length = radius * (0.10 + 0.90 * speed);
-    camera.output = CGPointMake(dx / distance * length, dy / distance * length);
+    if (CGPointEqualToPoint(last, point)) return camera.output;
+    camera.pending = CGPointMake(camera.pending.x + point.x - last.x,
+                                 camera.pending.y + point.y - last.y);
     if (!camera.clock) {
         camera.clock = [CADisplayLink displayLinkWithTarget:camera selector:@selector(tick:)];
         [camera.clock addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -83,6 +87,8 @@ static CGPoint cameraOffset(UIView *pad, SEL command, int index) {
 @property(nonatomic,strong) NSMapTable *owners;
 @property(nonatomic) ptrdiff_t keysOffset;
 @property(nonatomic,strong) UIButton *editButton;
+@property(nonatomic,strong) UISlider *sensitivitySlider;
+@property(nonatomic,strong) UILabel *sensitivityLabel;
 @property(nonatomic) BOOL editing;
 @property(nonatomic,weak) UITouch *drag;
 @property(nonatomic) NSInteger draggedKey;
@@ -118,6 +124,10 @@ static CGPoint cameraOffset(UIView *pad, SEL command, int index) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     self.editButton.frame = CGRectMake(self.safeAreaInsets.left+6,self.safeAreaInsets.top+5,84,36);
+    CGFloat left = CGRectGetMaxX(self.editButton.frame) + 6;
+    CGFloat width = MIN(210, self.bounds.size.width - self.safeAreaInsets.right - left - 8);
+    self.sensitivityLabel.frame = CGRectMake(left, self.safeAreaInsets.top, width, 20);
+    self.sensitivitySlider.frame = CGRectMake(left, self.safeAreaInsets.top + 18, width, 30);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (NSInteger i=0; i<16; i++) [self applyPosition:i];
     [CATransaction commit];
@@ -143,6 +153,7 @@ static CGPoint cameraOffset(UIView *pad, SEL command, int index) {
     CAShapeLayer *first = [self key:0];
     if (!first || first.hidden || first.superlayer.hidden) return nil;
     if (CGRectContainsPoint(self.editButton.frame,p)) return self.editButton;
+    if (self.editing && CGRectContainsPoint(self.sensitivitySlider.frame,p)) return self.sensitivitySlider;
     if (self.editing || [self keyAt:p original:NO]>=0) return self;
     SEL home = sel_registerName("stickHome"), radius = sel_registerName("stickR:");
     if ([self.pad respondsToSelector:home]) {
@@ -155,8 +166,21 @@ static CGPoint cameraOffset(UIView *pad, SEL command, int index) {
 - (void)publish {
     ((void (*)(id,SEL))objc_msgSend)(self.pad,sel_registerName("recompute"));
 }
+- (void)updateSensitivity {
+    ForgeTouchCamera *camera = objc_getAssociatedObject(self.pad, &cameraKey);
+    camera.sensitivity = round(self.sensitivitySlider.value * 100) / 100;
+    NSString *value = [NSString stringWithFormat:@"%.0f%%", camera.sensitivity * 100];
+    self.sensitivitySlider.accessibilityValue = value;
+    self.sensitivityLabel.text = [@"Чувствительность: " stringByAppendingString:value];
+}
+- (void)saveSensitivity {
+    [NSUserDefaults.standardUserDefaults setDouble:self.sensitivitySlider.value
+        forKey:[self.profile stringByAppendingString:@".sensitivity"]];
+}
 - (void)toggle {
     self.editing = !self.editing;
+    self.sensitivitySlider.hidden = self.sensitivityLabel.hidden = !self.editing;
+    if (!self.editing) [self saveSensitivity];
     [self.editButton setTitle:self.editing ? @"Готово" : @"Править" forState:UIControlStateNormal];
     if (!self.editing) [NSUserDefaults.standardUserDefaults setObject:self.positions forKey:self.profile];
 }
@@ -224,6 +248,7 @@ void ForgeInstallTouchCamera(void *raw, NSString *gameID) {
     if (class_getSuperclass(cameraClass) != base) return;
     ForgeTouchCamera *camera = [ForgeTouchCamera new];
     camera.pad = pad;
+    camera.sensitivity = 1;
     objc_setAssociatedObject(pad, &cameraKey, camera, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     object_setClass(pad, cameraClass);
     Ivar keys = class_getInstanceVariable(base, "_key");
@@ -241,6 +266,21 @@ void ForgeInstallTouchCamera(void *raw, NSString *gameID) {
     [surface.editButton setTitle:@"Править" forState:UIControlStateNormal];
     surface.editButton.accessibilityLabel = @"Изменить расположение кнопок";
     [surface.editButton addTarget:surface action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
+    surface.sensitivitySlider = [UISlider new];
+    surface.sensitivitySlider.minimumValue = 0.25;
+    surface.sensitivitySlider.maximumValue = 3;
+    NSNumber *saved = [NSUserDefaults.standardUserDefaults objectForKey:[surface.profile stringByAppendingString:@".sensitivity"]];
+    surface.sensitivitySlider.value = saved ? saved.floatValue : 1;
+    surface.sensitivitySlider.accessibilityLabel = @"Чувствительность камеры";
+    [surface.sensitivitySlider addTarget:surface action:@selector(updateSensitivity) forControlEvents:UIControlEventValueChanged];
+    surface.sensitivityLabel = [UILabel new];
+    surface.sensitivityLabel.textColor = UIColor.whiteColor;
+    surface.sensitivityLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    surface.sensitivityLabel.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.6];
+    surface.sensitivitySlider.hidden = surface.sensitivityLabel.hidden = YES;
+    [surface updateSensitivity];
+    [surface addSubview:surface.sensitivityLabel];
+    [surface addSubview:surface.sensitivitySlider];
     [surface addSubview:surface.editButton];
     [pad insertSubview:surface atIndex:0];
 }
