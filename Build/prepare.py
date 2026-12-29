@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.8.3"
+VERSION = "0.8.4"
 
 
 def replace_once(path, old, new):
@@ -193,10 +193,10 @@ def ui(base):
     shutil.copyfile(ROOT/"App/ForgeTouchCamera.m", app/"App/ForgeTouchCamera.m")
     header = app/"Support/Bridging-Header.h"
     with header.open("a") as out:
-        out.write("\nvoid ForgeInstallTouchCamera(void *pad);\n")
+        out.write("\nvoid ForgeInstallTouchCamera(void *pad, NSString * _Nullable gameID);\n")
     replace_once(app/"External/GameScreen.swift",
                  "        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()",
-                 "        ForgeInstallTouchCamera(raw)\n        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()")
+                 "        ForgeInstallTouchCamera(raw, gameID)\n        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()")
     replace_once(project, "PRODUCT_BUNDLE_IDENTIFIER: dev.ibuilder.app", "PRODUCT_BUNDLE_IDENTIFIER: "+ID)
     replace_once(project, 'MARKETING_VERSION: "0.2.6"', f'MARKETING_VERSION: "{VERSION}"')
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')
