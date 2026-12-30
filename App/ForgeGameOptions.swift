@@ -101,10 +101,6 @@ struct ForgeGameOptions: View {
                         Text("Изменения сохраняются сразу. Для отдельной IPA повтори экспорт и установку игры.")
                     }
                     Section {
-                        ForgeLaunchSelector(gameID: gameID).id(revision)
-                    }
-                    .disabled(busy)
-                    Section {
                         ForEach(ForgeOption.allCases) { option in
                             ForgeOptionRow(option: option, gameID: gameID, writeFailed: $writeFailed)
                         }
@@ -126,10 +122,8 @@ struct ForgeGameOptions: View {
                                     isPresented: $resetRequested, titleVisibility: .visible) {
                     Button("Сбросить", role: .destructive) {
                         guard !busy else { return }
-                        let keys = ForgeOption.allCases.map(\.rawValue) + [ForgeLaunchMode.settingKey, ForgeTextures.key]
+                        let keys = ForgeOption.allCases.map(\.rawValue)
                         if GameSettingsFile.remove(gameID, keys: keys) {
-                            GpuArchivePrepLogic.cancelPrecompile(gameDir: Engine.gameDir(gameID))
-                            ForgeLaunchHistory(gameID).reset()
                             revision += 1
                         } else {
                             writeFailed = true
