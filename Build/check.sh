@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+swiftc App/ForgeLaunchPolicy.swift Tests/LaunchChecks.swift -o "$RUNNER_TEMP/launch-checks"
+"$RUNNER_TEMP/launch-checks"
 swiftc App/ForgePort.swift Tests/PortChecks.swift -o "$RUNNER_TEMP/port-checks"
 "$RUNNER_TEMP/port-checks"
 python3 Tests/test_distribution.py

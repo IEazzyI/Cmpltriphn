@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 
 def replace_once(path, old, new):
@@ -195,6 +195,7 @@ def remove_log_mail(app):
 
 def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
+    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/launch.patch")], cwd=base, check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
     remove_log_mail(app)
