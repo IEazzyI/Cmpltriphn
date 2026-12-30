@@ -13,17 +13,25 @@ extension ForgeLaunchMode {
 }
 
 struct ForgeLaunchPlan {
-    let tier: ForgeLaunchTier
+    let tier: ForgeLaunchTier?
+    let compatible: Bool
+    var switches: [String: String] { ForgeTextures.overrides(tier: tier, compatible: compatible) }
+    var summary: String {
+        let base = tier.map { "Приоритет запуска · масштаб " + $0.scale + " · предел 30 FPS" } ?? "Вручную"
+        return base + (compatible ? " · совместимость текстур" : "")
+    }
     let recovery: ForgeLaunchRecovery?
 
     @MainActor static func make(for gameID: String?) async -> Self? {
         guard let id = gameID, !id.isEmpty, DeviceCompat.canRun,
               FlagDoctor.shared.session == nil else { return nil }
-        switch ForgeLaunchMode.saved(for: id) {
+        let mode = ForgeLaunchMode.saved(for: id)
+        let compatible = ForgeTextures.enabled(GameSettingsFile.value(id, ForgeTextures.key), mode: mode)
+        switch mode {
         case .manual:
-            return nil
+            return compatible ? Self(tier: nil, compatible: true, recovery: nil) : nil
         case .minimum:
-            return Self(tier: .minimum, recovery: nil)
+            return Self(tier: .minimum, compatible: compatible, recovery: nil)
         case .automatic:
             let documents = Engine.documents
             let bundle = Bundle.main.bundleURL
@@ -46,7 +54,7 @@ struct ForgeLaunchPlan {
                 switch2: GameSettingsFile.supportsSwitch2(id),
                 floor: history.floor, required: minimumTier
             )
-            return Self(tier: tier, recovery: ForgeLaunchRecovery(history: history, tier: tier))
+            return Self(tier: tier, compatible: compatible, recovery: ForgeLaunchRecovery(history: history, tier: tier))
         }
     }
 }
@@ -55,11 +63,13 @@ struct ForgeLaunchSelector: View {
     let gameID: String
     @State private var mode: ForgeLaunchMode
     @State private var floor: ForgeLaunchTier
+    @State private var textures: String?
     @State private var writeFailed = false
 
     init(gameID: String) {
         self.gameID = gameID
         _mode = State(initialValue: ForgeLaunchMode.saved(for: gameID))
+        _textures = State(initialValue: GameSettingsFile.value(gameID, ForgeTextures.key))
         _floor = State(initialValue: ForgeLaunchHistory(gameID).floor)
     }
 
@@ -97,6 +107,19 @@ struct ForgeLaunchSelector: View {
                 Text("Чтобы применить свои настройки графики и FPS, выбери «Вручную».")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            Toggle("Совместимость текстур", isOn: Binding(
+                get: { ForgeTextures.enabled(textures, mode: mode) },
+                set: { enabled in
+                    let value = enabled ? "1" : "0"
+                    if GameSettingsFile.set(gameID, ForgeTextures.key, value) {
+                        textures = value
+                    } else {
+                        writeFailed = true
+                    }
+                }
+            ))
+            Text("Если части моделей чернеют или исчезают, включи и перезапусти игру. Ожидание шейдеров может вызвать паузы, а текстуры займут больше памяти.")
+                .font(.footnote).foregroundStyle(.secondary)
             if mode == .automatic && floor != .balanced {
                 Button("Сбросить подбор после сбоя") {
                     ForgeLaunchHistory(gameID).reset()
@@ -107,6 +130,7 @@ struct ForgeLaunchSelector: View {
         }
         .onAppear {
             mode = ForgeLaunchMode.saved(for: gameID)
+            textures = GameSettingsFile.value(gameID, ForgeTextures.key)
             floor = ForgeLaunchHistory(gameID).floor
         }
         .alert("Не удалось сохранить режим запуска", isPresented: $writeFailed) {

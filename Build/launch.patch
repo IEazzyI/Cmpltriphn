@@ -5,7 +5,7 @@
  
      /// Rows no profile covers nor clears (`replaceAll`).
 -    static let keptAcrossProfiles = [GameLanguageLogic.key, GameHDRLogic.key, "touch_size", "touch_stick", "touch_size_portrait", "touch_stick_portrait", "audio_mute",
-+    static let keptAcrossProfiles = [ForgeLaunchMode.settingKey, GameLanguageLogic.key, GameHDRLogic.key, "touch_size", "touch_stick", "touch_size_portrait", "touch_stick_portrait", "audio_mute",
++    static let keptAcrossProfiles = [ForgeLaunchMode.settingKey, ForgeTextures.key, GameLanguageLogic.key, GameHDRLogic.key, "touch_size", "touch_stick", "touch_size_portrait", "touch_stick_portrait", "audio_mute",
                                       "virtual_nmouse", "no_bc_astc", "mem_purge_mb",
                                       "DM_RUMBLE", "DM_RUMBLE_GAIN", "DM_RUMBLE_MIN", "DM_TOUCH_HAPTICS", "DM_PAD_PRESS_TO_JOIN", "DM_MENU_BUTTON",
                                       "DM_SCREEN_ASPECT", "DM_PAD_LETTERS", "pad_back", "lan_play", "air_emit", "auto_tune"]
@@ -34,12 +34,12 @@
          }
          env.append(contentsOf: playDefaults(gameID: gameID, taken: Set(env.map(\.0))))
 +        if let launch {
-+            let overrides = launch.tier.switches
++            let overrides = launch.switches
 +            env.removeAll { overrides[$0.0] != nil }
 +            for key in overrides.keys.sorted() {
 +                if let value = overrides[key] { env.append((key, value)) }
 +            }
-+            lines.append("Приоритет запуска · масштаб " + launch.tier.scale + " · предел 30 FPS")
++            lines.append(launch.summary)
 +        }
          let nextKeys = Set(env.map(\.0))
          for stale in activeAcceleratorKeys where !nextKeys.contains(stale) {
@@ -57,7 +57,7 @@
          lines = []
          // After the reset above: the run log must open on the switches, never on a stale list.
 -        setAccelerators(word: playWord, gameID: lastRunGameID, consumePrecompile: true)
-+        setAccelerators(word: playWord, gameID: lastRunGameID, consumePrecompile: launch == nil, launch: launch)
++        setAccelerators(word: playWord, gameID: lastRunGameID, consumePrecompile: launch?.tier == nil, launch: launch)
          for (name, value) in InGameMenuLocalization.environmentPairs() {
              setenv(name, value, 1)
          }

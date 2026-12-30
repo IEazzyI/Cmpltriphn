@@ -4,6 +4,30 @@ enum ForgeLaunchMode: String {
     case automatic, minimum, manual
 }
 
+enum ForgeTextures {
+    static let key = "forge_textures"
+
+    static func enabled(_ choice: String?, mode: ForgeLaunchMode) -> Bool {
+        if let choice, choice == "1" || choice == "0" { return choice == "1" }
+        return mode != .manual
+    }
+
+    // Wait for missing pipelines and retain render attachments across passes.
+    // Preserve a one-level mip reduction on memory-constrained devices.
+    static func overrides(tier: ForgeLaunchTier?, compatible: Bool) -> [String: String] {
+        var result = tier?.switches ?? [:]
+        if compatible {
+            for key in ["DM_PSO_NOWAIT", "DM_PSO_NOWAIT_MS", "DM_NVN_MEMLESS", "DM_NVN_MS_FUSE",
+                        "DM_NVN_POOL_SKIP_RETIRED", "DM_TEX_LOSSY", "DM_TEX_ADAPTIVE", "DM_BC6H_RGB9E5"] {
+                result[key] = "0"
+            }
+            result["DM_NVN_BARRIER"] = "full"
+            result["DM_NVN_TEX_MIP_SKIP"] = tier == .minimum ? "1" : "0"
+        }
+        return result
+    }
+}
+
 enum ForgeLaunchTier: Int {
     case balanced, light, minimum
 

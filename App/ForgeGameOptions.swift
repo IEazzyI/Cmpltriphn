@@ -63,6 +63,7 @@ struct ForgeGameOptions: View {
     let name: String
     let busy: Bool
     @State private var open = false
+    @State private var editButtons = false
     @State private var resetRequested = false
     @State private var writeFailed = false
     @State private var revision = 0
@@ -76,6 +77,12 @@ struct ForgeGameOptions: View {
             NavigationStack {
                 Form {
                     Section {
+                        Button {
+                            editButtons = true
+                        } label: {
+                            Label("Расположение кнопок", systemImage: "gamecontroller")
+                        }
+                        .disabled(busy)
                         NavigationLink("Выбрать настройки") {
                             Form {
                                 Section {
@@ -112,11 +119,14 @@ struct ForgeGameOptions: View {
                 .navigationTitle("Настройки игры")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Готово") { open = false } }
+                .fullScreenCover(isPresented: $editButtons) {
+                    TouchLayoutEditor(name: name, titleId: gameID)
+                }
                 .confirmationDialog("Сбросить все параметры этого экрана, включая скрытые?",
                                     isPresented: $resetRequested, titleVisibility: .visible) {
                     Button("Сбросить", role: .destructive) {
                         guard !busy else { return }
-                        let keys = ForgeOption.allCases.map(\.rawValue) + [ForgeLaunchMode.settingKey]
+                        let keys = ForgeOption.allCases.map(\.rawValue) + [ForgeLaunchMode.settingKey, ForgeTextures.key]
                         if GameSettingsFile.remove(gameID, keys: keys) {
                             ForgeLaunchHistory(gameID).reset()
                             revision += 1

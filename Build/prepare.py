@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 
 def replace_once(path, old, new):
@@ -196,6 +196,7 @@ def remove_log_mail(app):
 def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/launch.patch")], cwd=base, check=True)
+    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/buttons.patch")], cwd=base, check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
     remove_log_mail(app)
@@ -203,10 +204,10 @@ def ui(base):
     header = app/"Support/Bridging-Header.h"
     with header.open("a") as out:
         out.write("\n#include <stdint.h>\nint32_t forge_decode_port(uint32_t, int32_t, int32_t, uint64_t, uint64_t);\n")
-        out.write("\n#import <Foundation/Foundation.h>\nvoid ForgeInstallTouchCamera(void *pad, NSString * _Nullable gameID);\n")
+        out.write("\n#import <Foundation/Foundation.h>\nvoid ForgeInstallTouchCamera(void *pad, NSString * _Nullable gameID, NSString * _Nullable buttonPath);\n")
     replace_once(app/"External/GameScreen.swift",
                  "        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()",
-                 "        ForgeInstallTouchCamera(raw, gameID)\n        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()")
+                 "        if let gameID { ForgeButtons.importIfNeeded(gameID, directory: Engine.gameDir(gameID)) }\n        ForgeInstallTouchCamera(raw, gameID, gameID.map { ForgeButtons.file(Engine.gameDir($0)).path })\n        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()")
     replace_once(project, "PRODUCT_BUNDLE_IDENTIFIER: dev.ibuilder.app", "PRODUCT_BUNDLE_IDENTIFIER: "+ID)
     replace_once(project, 'MARKETING_VERSION: "0.2.6"', f'MARKETING_VERSION: "{VERSION}"')
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')

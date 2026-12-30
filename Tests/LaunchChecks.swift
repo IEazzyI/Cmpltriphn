@@ -29,6 +29,19 @@ struct LaunchChecks {
             precondition(settings["DM_OPMODE"] == "0" && settings["DM_RENDER_SCALE"] == level.scale)
             precondition(settings["DM_NETWORK"] == nil && settings["DM_LANG"] == nil)
         }
+        precondition(ForgeTextures.enabled(nil, mode: .automatic))
+        precondition(!ForgeTextures.enabled(nil, mode: .manual))
+        precondition(!ForgeTextures.enabled("0", mode: .minimum))
+        precondition(ForgeTextures.enabled("1", mode: .manual))
+        for tier: ForgeLaunchTier? in [nil, .balanced, .light, .minimum] {
+            let normal = ForgeTextures.overrides(tier: tier, compatible: false)
+            precondition(normal == (tier?.switches ?? [:]))
+            let safe = ForgeTextures.overrides(tier: tier, compatible: true)
+            precondition(safe["DM_NVN_MS_FUSE"] == "0" && safe["DM_NVN_MEMLESS"] == "0")
+            precondition(safe["DM_PSO_NOWAIT"] == "0" && safe["DM_NVN_BARRIER"] == "full")
+            precondition(safe["DM_NVN_TEX_MIP_SKIP"] == (tier == .minimum ? "1" : "0"))
+            precondition(safe["DM_RENDER_SCALE"] == tier?.scale)
+        }
         let minimum = ForgeLaunchTier.minimum.switches
         precondition(minimum["DM_LOW_MEMORY"] == "1" && minimum["DM_PSO_PREPARE_TAIL"] == "0")
         precondition(minimum["DM_RENDER_SCALE"] == "0.33")
