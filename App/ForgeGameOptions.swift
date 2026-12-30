@@ -128,6 +128,7 @@ struct ForgeGameOptions: View {
                         guard !busy else { return }
                         let keys = ForgeOption.allCases.map(\.rawValue) + [ForgeLaunchMode.settingKey, ForgeTextures.key]
                         if GameSettingsFile.remove(gameID, keys: keys) {
+                            GpuArchivePrepLogic.cancelPrecompile(gameDir: Engine.gameDir(gameID))
                             ForgeLaunchHistory(gameID).reset()
                             revision += 1
                         } else {

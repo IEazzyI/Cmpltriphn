@@ -7,10 +7,8 @@ enum ForgeLaunchMode: String {
 enum ForgeTextures {
     static let key = "forge_textures"
 
-    static func enabled(_ choice: String?, mode: ForgeLaunchMode) -> Bool {
-        if let choice, choice == "1" || choice == "0" { return choice == "1" }
-        return mode != .manual
-    }
+    // Compatibility is expensive. Never opt in because of a mode change or a missing row.
+    static func enabled(_ choice: String?) -> Bool { choice == "1" }
 
     // Wait for missing pipelines and retain render attachments across passes.
     // Preserve a one-level mip reduction on memory-constrained devices.
@@ -59,30 +57,32 @@ enum ForgeLaunchTier: Int {
         return .balanced
     }
 
-    // Handheld output avoids docked render targets even without a scale hook.
+    // A normal boot keeps the same profile, Metal warmup and texture quality as 0.10.
+    // A constrained boot saves render memory without forcing synchronous pipeline work,
+    // fewer command allocators, or experimental render-pass fusion.
     var switches: [String: String] {
+        guard self != .balanced else { return [:] }
         var result = [
             "DM_OPMODE": "0", "DM_FPS_TARGET": "30", "DM_FRAMEGEN": "0",
             "DM_THERMAL_CAP": "1", "DM_RENDER_SCALE": scale,
-            "DM_PSO_PREBUILD": "0", "DM_PSO_TAIL_THREADS": "1",
-            "DM_PSO_TAIL_QOS": "background", "DM_PSO_SEEN_FIRST": "1",
-            "DM_PSO_PREPARE_PERCENT": self == .balanced ? "8" : "5",
-            "DM_PSO_WARM_MAX": self == .balanced ? "6000" : "3000"
+            "DM_NVN_TEX_MIP_SKIP": self == .minimum ? "2" : "1",
+            "DM_UE_TEXTURE_POOL": "512", "DM_BC6H_RGB9E5": "1"
         ]
-        if self != .balanced {
-            result["DM_LOW_MEMORY"] = "1"
-            result["DM_NVN_TEX_MIP_SKIP"] = self == .minimum ? "2" : "1"
-            result["DM_UE_TEXTURE_POOL"] = "512"
-            result["DM_BC6H_RGB9E5"] = "1"
-        }
         if self == .minimum {
-            result["DM_NVN_MEMLESS"] = "1"
-            result["DM_NVN_MS_FUSE"] = "1"
-            result["DM_PSO_PREPARE_TAIL"] = "0"
             result["DM_PRESENT_UPSCALE"] = "off"
             result["DM_HDR"] = "0"
         }
         return result
+    }
+
+    // Use the host's low prewarm preset only if neither the game nor the
+    // player has picked a warmup mode. Explicit archive preparation wins.
+    func warmup(existing: Set<String>) -> [String: String] {
+        guard self != .balanced, !existing.contains("DM_PSO_PREPARE_TAIL"),
+              !existing.contains("DM_PSO_PREPARE_PERCENT") else { return [:] }
+        return ["DM_PSO_PREPARE_TAIL": "1", "DM_PSO_TAIL_THREADS": "1",
+                "DM_PSO_TAIL_QOS": "background", "DM_PSO_SEEN_FIRST": "1"]
+            .filter { !existing.contains($0.key) }
     }
 }
 
