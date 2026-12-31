@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.12.2"
+VERSION = "0.8.1"
 
 
 def replace_once(path, old, new):
@@ -20,8 +20,6 @@ def replace_once(path, old, new):
 
 
 def native(base):
-    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/smash-nro.patch")], cwd=base, check=True)
-    shutil.copyfile(ROOT/"Build/smash_nro.rs", base/"crates/ibuilder-pipeline/src/nro.rs")
     profile = base/"crates/ibuilder-profile/src"
     replace_once(profile/"facts.rs", '''let mut magic = [0u8; 4];
         let ok = File::open(&p)?.read(&mut magic)? == 4 && &magic == b"NSO0";''', '''let mut magic = [0u8; 20];
@@ -45,14 +43,6 @@ def native(base):
     shutil.copyfile(ROOT/"Build/lz4b.rs", crate/"src/lz4b.rs")
     replace_once(crate/"Cargo.toml", "[dependencies]", "[dependencies]\nlz4_flex.workspace = true")
     lock = base/"Cargo.lock"
-    ffi = base/"crates/ibuilder-ffi"
-    shutil.copyfile(ROOT/"Build/port_decode.rs", ffi/"src/port_decode.rs")
-    with (ffi/"src/lib.rs").open("a") as out:
-        out.write("\nmod port_decode;\n")
-    replace_once(ffi/"Cargo.toml", "[dependencies]", "[dependencies]\nlz4_flex.workspace = true")
-    deps = lock.read_text().split('name = "ibuilder-ffi"\n',1)[1].split(']',1)[0]
-    replace_once(lock, 'name = "ibuilder-ffi"\n'+deps,
-                 'name = "ibuilder-ffi"\n'+deps.replace(' "libc",', ' "libc",\n "lz4_flex",'))
     entry = lock.read_text().split('name = "ibuilder-nup"\n',1)[1].split(']',1)[0]
     replace_once(lock, 'name = "ibuilder-nup"\n'+entry,
                  'name = "ibuilder-nup"\n'+entry.replace(' "libc",', ' "libc",\n "lz4_flex",'))
@@ -169,44 +159,10 @@ def strings(loc):
     print(f"Russian overrides: {len(seen)}")
 
 
-def remove_log_mail(app):
-    settings = app/"Settings/SettingsHome.swift"
-    player = app/"Player/PlayerSheets.swift"
-
-    def remove_until(path, start, end):
-        source = path.read_text()
-        first = source.index(start)
-        last = source.index(end, first + len(start))
-        replace_once(path, source[first:last], "")
-
-    remove_until(settings, '        found("Envoyer les logs")', '        found("Avancé"')
-    remove_until(settings, "/// Presents iOS Mail", "/// The legend under the storage bar")
-    remove_until(player, "                // the same report as Réglages", "                if let logsMessage")
-    for path in (settings, player):
-        for line in (
-            "import MessageUI",
-            "    @State private var buildingAirReport = false",
-            "    @State private var airMailPayload: AirReportStore.Payload?",
-            "        .sheet(item: $airMailPayload) { MailComposerSheet(payload: $0) }",
-        ):
-            replace_once(path, line + "\n", "")
-        remove_until(path, "    private func sendAirReport() {", "\n}")
-
-
 def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
-    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/buttons.patch")], cwd=base, check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
-    remove_log_mail(app)
-    shutil.copyfile(ROOT/"App/ForgeTouchCamera.m", app/"App/ForgeTouchCamera.m")
-    header = app/"Support/Bridging-Header.h"
-    with header.open("a") as out:
-        out.write("\n#include <stdint.h>\nint32_t forge_decode_port(uint32_t, int32_t, int32_t, uint64_t, uint64_t);\n")
-        out.write("\n#import <Foundation/Foundation.h>\nvoid ForgeInstallTouchCamera(void *pad, NSString * _Nullable gameID, NSString * _Nullable buttonPath);\n")
-    replace_once(app/"External/GameScreen.swift",
-                 "        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()",
-                 "        if let gameID { ForgeButtons.importIfNeeded(gameID, directory: Engine.gameDir(gameID)) }\n        ForgeInstallTouchCamera(raw, gameID, gameID.map { ForgeButtons.file(Engine.gameDir($0)).path })\n        let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()")
     replace_once(project, "PRODUCT_BUNDLE_IDENTIFIER: dev.ibuilder.app", "PRODUCT_BUNDLE_IDENTIFIER: "+ID)
     replace_once(project, 'MARKETING_VERSION: "0.2.6"', f'MARKETING_VERSION: "{VERSION}"')
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')
@@ -238,7 +194,7 @@ def ui(base):
         replace_once(root, f'case .{key}: "{old}"', f'case .{key}: "{new}"')
     picker = app/"System/PickerPresenter.swift"
     replace_once(picker, "                guard let adopted = TemporaryImportCleanup.adopt(url)", """                let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                if folder || ForgePort.isPort(url) {
+                if folder || url.pathExtension.lowercased() == "nro" {
                     handler?(url)
                     continue
                 }
@@ -246,59 +202,34 @@ def ui(base):
     build = app/"Build/BuildView.swift"
     replace_once(build, """            library.registerPicked(url)
             games.scan()
-            library.refresh()""", """            if ForgePort.isPort(url) || url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                portQueue.append(url)
-                nextPort()
+            library.refresh()""", """            if url.pathExtension.lowercased() == "nro" || url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                shelf.notice = "Проверка игры и подготовка ресурсов…"
+                let destination = Engine.gamesDir
+                Task { @MainActor in
+                    do {
+                        let prepared = try await Task.detached(priority: .userInitiated) {
+                            try ForgePort.prepare(url, target: destination)
+                        }.value
+                        if let prepared {
+                            library.registerPicked(prepared.archive)
+                            shelf.notice = prepared.summary
+                        } else {
+                            shelf.notice = nil
+                            library.registerPicked(url)
+                        }
+                        games.scan()
+                        library.refresh()
+                    } catch {
+                        shelf.notice = "Не удалось добавить игру. " + error.localizedDescription
+                    }
+                }
             } else {
                 library.registerPicked(url)
                 games.scan()
                 library.refresh()
             }""")
     replace_once(build, "    @State private var activeTab:", """    @State private var advanced = false
-    @State private var portQueue: [URL] = []
-    @State private var portSelection: ForgePort.Selection?
-    @State private var chosenPath: String?
-    @State private var preparingPort = false
     @State private var activeTab:""")
-    replace_once(build, "        .scrollIndicators(.hidden)\n        .onAppear { applyRequestedBuildTab()", """        .scrollIndicators(.hidden)
-        .sheet(item: $portSelection, onDismiss: {
-            let path = chosenPath
-            chosenPath = nil
-            if path == nil && !portQueue.isEmpty { portQueue.removeFirst() }
-            nextPort(selected: path)
-        }) { selection in
-            ForgePortPicker(selection: selection) { chosenPath = $0 }
-        }
-        .onAppear { applyRequestedBuildTab()""")
-    replace_once(build, "    private func presentPicker() {", """    private func nextPort(selected: String? = nil) {
-        guard !preparingPort, portSelection == nil, let url = portQueue.first else { return }
-        preparingPort = true
-        shelf.notice = "Проверка игры и подготовка ресурсов…"
-        let destination = Engine.gamesDir
-        Task { @MainActor in
-            do {
-                let prepared = try await Task.detached(priority: .userInitiated) {
-                    try ForgePort.prepare(url, target: destination, selected: selected)
-                }.value
-                library.registerPicked(prepared?.archive ?? url)
-                shelf.notice = prepared?.summary
-                games.scan()
-                library.refresh()
-            } catch let request as ForgePort.Selection {
-                shelf.notice = nil
-                preparingPort = false
-                portSelection = request
-                return
-            } catch {
-                shelf.notice = "Не удалось добавить игру. " + error.localizedDescription
-            }
-            portQueue.removeFirst()
-            preparingPort = false
-            nextPort()
-        }
-    }
-
-    private func presentPicker() {""")
     replace_once(build, "                header(local: all.count", """                if !advanced {
                     ForgeDashboard(items: all, pick: addFile, advanced: { advanced = true },
                                    cancel: { confirmCancel = true }, log: { showLog = true })

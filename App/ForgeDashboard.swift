@@ -48,7 +48,7 @@ struct ForgeDashboard: View {
         let rows = local
         VStack(alignment: .leading, spacing: 18) {
             header
-            if !chain.lastRunWasPlay && (chain.running || chain.lastRC != nil) {
+            if !chain.lastRunWasPlay && !chain.lastRunWasReassembly && (chain.running || chain.lastRC != nil) {
                 ForgeRunCard(cancel: cancel, log: log)
             }
             input
@@ -80,16 +80,9 @@ struct ForgeDashboard: View {
         .confirmationDialog("Пересобрать игру?", isPresented: Binding(
             get: { rebuild != nil }, set: { if !$0 { rebuild = nil } }
         ), titleVisibility: .visible, presenting: rebuild) { item in
-            if quickBlocker(item) == nil {
-                Button("Быстро · только движок") { refreshHost(item) }
-            }
-            if canBuildFromSource(item) {
-                Button("Полная пересборка") { rebuildFromSource(item) }
-            }
+            Button("Пересобрать") { begin(item) }
             Button("Отмена", role: .cancel) {}
-        } message: { item in
-            Text(rebuildDetails(item))
-        }
+        } message: { item in Text(item.name) }
     }
 
     private var header: some View {
@@ -118,7 +111,7 @@ struct ForgeDashboard: View {
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
                 .disabled(loadingKeys || chain.running || IPAExport.isExporting)
                 .accessibilityIdentifier("forge-import")
-            Text("Выбери образ, NRO или папку с ресурсами. Если игр несколько, выбери файл запуска из списка.")
+            Text("Выбери образ игры, файл NRO или папку порта со всеми ресурсами. Формат определится автоматически.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button { pickingKeys = true } label: {
@@ -184,10 +177,6 @@ struct ForgeDashboard: View {
                 Button { shelf.sheet = item } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                     .accessibilityLabel("Параметры игры")
             }
-            if let game = item.game, game.built {
-                ForgeGameOptions(gameID: game.id, name: item.name, busy: busy)
-                    .id(game.id)
-            }
             if let why = item.staleReason { Text(why).font(.footnote).foregroundStyle(.orange) }
             if item.state == .building {
                 Label("Идёт сборка", systemImage: "gearshape.2.fill").foregroundStyle(Theme.accent)
@@ -202,17 +191,18 @@ struct ForgeDashboard: View {
                             Label("Экспорт IPA", systemImage: "square.and.arrow.up")
                         }.buttonStyle(.borderedProminent).disabled(busy)
                     }
-                    if item.game?.built == true && item.state != .paused && !chain.running {
-                        Button("Пересобрать") { rebuild = item }
-                            .buttonStyle(.bordered)
-                            .disabled(busy || !DeviceCompat.canRun)
-                    } else if hasFile {
-                        Button { begin(item) } label: {
-                            Text(chain.running ? "В очередь" : (item.state == .paused ? "Продолжить" : "Скомпилировать"))
+                    if hasFile {
+                        Button {
+                            if item.game?.built == true && item.state != .paused && !chain.running {
+                                rebuild = item
+                            } else { begin(item) }
+                        } label: {
+                            Text(chain.running ? "В очередь" : (item.state == .paused ? "Продолжить" :
+                                    (item.game?.built == true ? "Пересобрать" : "Скомпилировать")))
                                 .frame(minHeight: 28)
                         }.buttonStyle(.bordered)
                             .disabled(!ready || !DeviceCompat.canRun || loadingKeys || IPAExport.isExporting ||
-                                      (chain.running && (item.state == .paused || chain.lastRunWasReassembly)))
+                                      (chain.running && item.state == .paused))
                     }
                 }.font(.subheadline.weight(.semibold))
                 if item.state != .paused {
@@ -229,74 +219,6 @@ struct ForgeDashboard: View {
                 }
             }
         }.forgeCard()
-    }
-
-    private func canBuildFromSource(_ item: ShelfItem) -> Bool {
-        (item.importEntry != nil || item.external != nil) &&
-            (item.kind.uppercased() == "NUP" || library.keysPresent)
-    }
-
-    private func quickBlocker(_ item: ShelfItem) -> String? {
-        guard let game = item.game, game.built, !game.id.isEmpty else {
-            return "Сначала скомпилируй игру."
-        }
-        if item.previousEngineOtherChain || item.staleReason != nil {
-            return "Для этой версии движка нужна полная пересборка."
-        }
-        if item.state == .paused || chain.pausedContainer != nil {
-            return "Для быстрой сборки сначала заверши приостановленную задачу."
-        }
-        if Mods.rebuildNeeded(titleId: game.id) {
-            return "Чтобы применить изменения модов, нужна полная пересборка."
-        }
-        return nil
-    }
-
-    private func rebuildDetails(_ item: ShelfItem) -> String {
-        let quick = quickBlocker(item) ?? "Быстрая сборка обновит движок и сохранит модули игры и шейдеры."
-        let full: String
-        if item.importEntry == nil && item.external == nil {
-            full = "Для полной пересборки снова выбери исходный файл игры."
-        } else if !canBuildFromSource(item) {
-            full = "Для полной пересборки добавь prod.keys."
-        } else {
-            full = "Полная сборка обработает исходную игру, найденное обновление и DLC."
-        }
-        return [item.name, quick, full].joined(separator: "\n\n")
-    }
-
-    private func rebuildFromSource(_ selected: ShelfItem) {
-        guard let item = local.first(where: { $0.id == selected.id }),
-              item.game?.id == selected.game?.id, canBuildFromSource(item),
-              item.state != .paused, !loadingKeys, !queue.autostart, !chain.running else {
-            shelf.notice = "Состояние игры изменилось. Проверь исходный файл и очередь."
-            return
-        }
-        if let reason = ChainRunner.startBlocker {
-            shelf.notice = reason
-            return
-        }
-        begin(item)
-    }
-
-    private func refreshHost(_ selected: ShelfItem) {
-        guard let item = local.first(where: { $0.id == selected.id }),
-              let game = item.game, game.id == selected.game?.id else {
-            shelf.notice = "Карточка игры изменилась. Выбери игру ещё раз."
-            return
-        }
-        guard !chain.running, !queue.autostart, !loadingKeys, DeviceCompat.canRun else {
-            shelf.notice = "Сейчас быстрая сборка недоступна."
-            return
-        }
-        if let reason = ChainRunner.startBlocker ?? quickBlocker(item) {
-            shelf.notice = reason
-            return
-        }
-        shelf.notice = nil
-        chain.reassembleHost(for: game.id) { _ in
-            library.refresh()
-        }
     }
 
     private func begin(_ item: ShelfItem) {
@@ -340,10 +262,6 @@ private struct ForgeRunCard: View {
     @EnvironmentObject private var chain: ChainRunner
 
     private var status: String {
-        if chain.lastRunWasReassembly {
-            if chain.running { return "Обновление движка…" }
-            return chain.lastRC == 0 ? "Движок обновлён" : "Ошибка обновления движка"
-        }
         if chain.running { return chain.stopRequest > 0 ? "Остановка…" : "Компиляция" }
         if chain.pausedContainer != nil { return "Сборка приостановлена" }
         if chain.lastRC == 0 { return "Сборка завершена" }
@@ -357,13 +275,8 @@ private struct ForgeRunCard: View {
                 Spacer()
                 Button(action: log) { Image(systemName: "text.alignleft") }.accessibilityLabel("Журнал сборки")
             }
-            if let name = (chain.lastRunWasReassembly ? chain.lastRunGameID : chain.currentContainer) {
-                Text(name).font(.footnote).lineLimit(2)
-            }
-            if chain.running && chain.lastRunWasReassembly {
-                ProgressView()
-                Text(ForgeRussian.display(chain.stageText)).font(.footnote)
-            } else if chain.running {
+            if let name = chain.currentContainer { Text(name).font(.footnote).lineLimit(2) }
+            if chain.running {
                 let f = ForgeRules.fraction(chain.stageFraction)
                 if chain.stageCount > 0 {
                     ReactorGauge(fraction:f, value:f.formatted(.percent.precision(.fractionLength(0))), caption:"Этап \(chain.stageIndex) из \(chain.stageCount)",large:true)
@@ -419,8 +332,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-                Section("NXForgeGG \(version)") {
+                Section("NXForgeGG 0.8.1") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }
