@@ -76,6 +76,8 @@ jobs:
             bash scripts/build-app.sh device
           fi
           wait "$rust"
+          cargo test --locked -p ibuilder-pipeline --lib nro::tests
+          cargo test --locked -p ibuilder-ffi --lib port_decode::tests
           cargo test --locked -p ibuilder-export --lib classic::tests
           cargo test --locked -p ibuilder-nup --lib -- lz4b::tests nup_dlc::tests
           mkdir -p build/lib/iphoneos
@@ -83,6 +85,7 @@ jobs:
       - name: Verify compiler and export APIs
         run: |
           nm -gU --no-llvm-bc .engine/build/lib/iphoneos/libibuilder_ffi.a 2>/dev/null > .work/exports.txt
+          grep ' _forge_decode_port$' .work/exports.txt
           for sym in run_chain export_plan export_full_image export_ipa; do
             grep " _ibuilder_${sym}$" .work/exports.txt
           done

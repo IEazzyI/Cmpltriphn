@@ -111,7 +111,7 @@ struct ForgeDashboard: View {
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
                 .disabled(loadingKeys || chain.running || IPAExport.isExporting)
                 .accessibilityIdentifier("forge-import")
-            Text("Выбери образ игры, файл NRO или папку порта со всеми ресурсами. Формат определится автоматически.")
+            Text("Выбери образ, обычный или сжатый NRO. Если ресурсы лежат рядом с игрой, выбери всю папку. Если игр несколько, появится список.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Button { pickingKeys = true } label: {
@@ -335,7 +335,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.13.1") {
+                Section("NXForgeGG 0.14.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

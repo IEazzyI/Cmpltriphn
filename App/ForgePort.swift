@@ -44,6 +44,7 @@ enum ForgePort {
         }
         func read(_ p: Int, _ n: Int) throws -> Data {
             let s = try slice(p,n)
+            if n == 0 { return Data() }
             guard let url else { return bytes.subdata(in: s.start..<(s.start+n)) }
             let f = try FileHandle(forReadingFrom: url)
             defer { try? f.close() }
@@ -141,10 +142,10 @@ enum ForgePort {
                 }
             }
         }
-        mutating func nro(_ src: Part) throws -> Int {
+        mutating func nro(_ src: Part, assets: Part? = nil) throws -> Int {
             let h = try src.read(0,128)
             guard h[16..<20] == Data("NRO0".utf8) else { throw bad }
-            guard try h.number(28) & 2 == 0 else { throw Problem("Сжатый NRO пока не поддерживается.") }
+            guard try h.number(28) & 2 == 0 else { throw bad }
             let n = try h.number(24)
             var pos = 0
             for i in [32,40,48] {
@@ -161,8 +162,8 @@ enum ForgePort {
             npdm.put(112,128); npdm.put(116,128)
             npdm.set(128,Data("ACI0".utf8)); npdm.put(144,id,8)
             try add(["main.npdm"],Part(npdm),to:1)
-            if src.length > n {
-                let a = try src.slice(n,src.length-n)
+            let a = try assets ?? src.slice(n,src.length-n)
+            if a.length > 0 {
                 let header = try a.read(0,56)
                 guard header.prefix(4) == Data("ASET".utf8), try header.number(4) == 0 else { throw bad }
                 for p in [8,24,40] {
@@ -263,22 +264,161 @@ enum ForgePort {
         }
     }
 
-    static func prepare(_ url:URL, target:URL) throws -> Receipt? {
+    private enum Codec: UInt32 {
+        case frame = 1, zstd, nrolz, yaz0
+    }
+
+    private static func suffix(_ url: URL) -> String? {
+        let name = url.lastPathComponent.lowercased()
+        return [".nro", ".nrolz", ".snro", ".nro.szs", ".nro.zs", ".nro.zst"].first { name.hasSuffix($0) }
+    }
+
+    private static func hasNROHeader(_ url: URL) -> Bool {
+        guard let part = try? Part(url), part.length >= 4096 else { return false }
+        return (try? part.read(16, 4)) == Data("NRO0".utf8)
+    }
+
+    static func isPort(_ url: URL) -> Bool {
+        if suffix(url) != nil { return true }
+        guard !url.hasDirectoryPath,
+              !["nup","nsp","nsz","xci","xcz"].contains(url.pathExtension.lowercased()) else { return false }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        return hasNROHeader(url)
+    }
+
+    // Prefer explicit signatures over file extensions. Raw LZ4 has no magic.
+    private static func wrapper(_ source: Part, url: URL) throws -> Codec? {
+        let prefix = try source.read(0, min(20, source.length))
+        if prefix.starts(with: "Yaz0".utf8) { return .yaz0 }
+        if prefix.starts(with: [0x28, 0xb5, 0x2f, 0xfd]) { return .zstd }
+        if prefix.count == 20 && prefix[16..<20] == Data("NRO0".utf8) { return nil }
+        if suffix(url) == ".nrolz" { return .nrolz }
+        throw Problem("Не удалось распознать NRO. Проверь формат и целостность файла.")
+    }
+
+    private static func unpack(_ part: Part, codec: Codec, into output: FileHandle, limit: Int) throws {
+        let cap = (codec == .nrolz || codec == .yaz0 ? 128 : 512) * 1024 * 1024
+        guard part.length <= cap, limit <= cap else {
+            throw Problem("Сжатый модуль слишком велик. Открой распакованный NRO.")
+        }
+        guard let url = part.url else { throw bad }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        try input.seek(toOffset: UInt64(part.start))
+        #if os(iOS)
+        let status = forge_decode_port(codec.rawValue, input.fileDescriptor, output.fileDescriptor,
+                                       UInt64(part.length), UInt64(limit))
+        guard status == 0 else {
+            throw Problem("Не удалось распаковать NRO. Проверь целостность файла и свободное место.")
+        }
+        #else
+        throw Problem("Для распаковки требуется нативный декодер NXForgeGG.")
+        #endif
+    }
+
+    // Decode wrappers first, then normalize an aligned, internally compressed
+    // NRO. Keep the original ASET section file-backed, even for large RomFS.
+    private static func loadPort(_ url: URL, workspace: URL, tree: inout Tree) throws -> Int {
+        func temporary(_ name: String, write: (FileHandle) throws -> Void) throws -> Part {
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            let path = workspace.appendingPathComponent(name)
+            guard FileManager.default.createFile(atPath: path.path, contents: nil) else { throw bad }
+            let output = try FileHandle(forWritingTo: path)
+            do {
+                try write(output)
+                try output.close()
+            } catch {
+                try? output.close()
+                throw error
+            }
+            return try Part(path)
+        }
+
+        var source = try Part(url)
+        if let codec = try wrapper(source, url: url) {
+            let wrapped = source
+            source = try temporary("unwrapped.nro") { out in
+                let limit = (codec == .zstd ? 512 : 128) * 1024 * 1024
+                try unpack(wrapped, codec: codec, into: out, limit: limit)
+            }
+        }
+        let head = try source.read(0, 128)
+        guard head[16..<20] == Data("NRO0".utf8) else { throw bad }
+        let flags = try head.number(28)
+        if flags & 2 == 0 { return try tree.nro(source) }
+
+        var page = try source.read(0, 4096)
+        let stored = try page.number(24)
+        let compressed = try page.number(0x90)
+        let imageSize = try page.number(48) + page.number(52)
+        guard flags & 1 == 1, try page.number(60) == 128,
+              page[128..<132] == Data("NRA0".utf8),
+              try page.number(0x98) == 32, try page.number(0x9c) == 0xe0,
+              compressed > 4096, (compressed + 4095) & ~4095 == stored,
+              stored <= source.length, imageSize > 4096, imageSize <= 512 * 1024 * 1024,
+              imageSize % 4096 == 0 else { throw bad }
+        let frame = try source.slice(4096, compressed - 4096)
+        guard try frame.read(0, 4) == Data([4, 34, 77, 24]) else { throw bad }
+        let expected = page.subdata(in: 0xe0..<0x100)
+        page.put(24, imageSize)
+        page.put(28, flags & ~2)
+        page.put(60, 0)
+        page.resetBytes(in: 128..<256)
+        let image = try temporary("main.nro") { output in
+            try output.write(contentsOf: page)
+            try unpack(frame, codec: .frame, into: output, limit: imageSize - 4096)
+        }
+        guard image.length == imageSize else { throw bad }
+        var hash = SHA256()
+        var offset = 4096
+        while offset < imageSize {
+            try Task.checkCancellation()
+            let block = try image.read(offset, min(imageSize - offset, 1024 * 1024))
+            hash.update(data: block)
+            offset += block.count
+        }
+        guard Data(hash.finalize()) == expected else {
+            throw Problem("Контрольная сумма распакованного NRO не совпадает.")
+        }
+        let assets = try source.slice(stored, source.length - stored)
+        return try tree.nro(image, assets: assets)
+    }
+
+    struct Selection: Error, Identifiable {
+        let id = UUID()
+        let folder: URL
+        let paths: [String]
+    }
+
+    static func prepare(_ url: URL, target: URL, selected: String? = nil) throws -> Receipt? {
         let fm = FileManager.default
         let scope = url.startAccessingSecurityScopedResource()
         defer { if scope { url.stopAccessingSecurityScopedResource() } }
         let folder = try url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory == true
+        let workspace = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: workspace) }
+        var name = url.lastPathComponent
         var tree = Tree()
         var id: Int
         if !folder {
-            guard url.pathExtension.lowercased() == "nro" else { return nil }
-            id = try tree.nro(Part(url))
+            if let ext = suffix(url) {
+                name = String(name.dropLast(ext.count))
+            } else {
+                guard hasNROHeader(url) else { return nil }
+                name = url.deletingPathExtension().lastPathComponent
+            }
+            id = try loadPort(url, workspace: workspace, tree: &tree)
         } else {
             var files = [([String],URL)]()
             func walk(_ root:URL, _ path:[String]) throws {
+                try Task.checkCancellation()
                 guard path.count < 64 else { throw bad }
-                for u in try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil,options:.skipsHiddenFiles) {
-                    let info = try u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+                for u in try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil) {
+                    let info = try u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isHiddenKey])
+                    if info.isHidden == true || u.lastPathComponent.hasPrefix(".") {
+                        guard u.lastPathComponent.lowercased() == ".nrr", info.isDirectory == true else { continue }
+                    }
                     guard info.isSymbolicLink != true, files.count < 200000 else { throw bad }
                     let next = path + [u.lastPathComponent]
                     if info.isDirectory == true { try walk(u,next) }
@@ -287,12 +427,33 @@ enum ForgePort {
             }
             try walk(url,[])
             let mains = files.filter { $0.0.last == "main" && $0.0.dropLast().last?.lowercased() == "exefs" }
-            let ports = files.filter { $0.1.pathExtension.lowercased() == "nro" }
-            if mains.isEmpty && ports.isEmpty { return nil }
-            guard mains.count == 1 || (mains.isEmpty && ports.count == 1) else {
-                throw Problem("Найдено несколько игр. Выбери папку одной игры.")
+            var ports = files.filter { path, file in
+                suffix(file) != nil && !path.dropLast().contains { ["romfs", "exefs"].contains($0.lowercased()) }
             }
-            if let main = mains.first {
+            if mains.isEmpty && ports.isEmpty {
+                ports = files.filter { path, file in
+                    path.count == 1 && ["", "bin"].contains(file.pathExtension.lowercased()) && hasNROHeader(file)
+                }
+                if ports.isEmpty { ports = files.filter { suffix($0.1) != nil } }
+            }
+            let candidates = mains + ports
+            if candidates.isEmpty && selected == nil { return nil }
+            let paths = candidates.map { $0.0.joined(separator: "/") }
+            let choice: Int
+            if let selected {
+                guard let index = paths.firstIndex(of: selected) else {
+                    throw Problem("Выбранный файл больше не найден. Открой папку заново.")
+                }
+                choice = index
+            } else if paths.count == 1 {
+                choice = 0
+            } else {
+                throw Selection(folder: url, paths: paths.sorted())
+            }
+            let candidate = candidates[choice]
+            if choice < mains.count {
+                let main = candidate
+                if paths.count > 1, main.0.count > 2 { name = main.0[main.0.count - 3] }
                 let root = Array(main.0.dropLast(2))
                 guard let npdm = files.first(where: { $0.0 == Array(main.0.dropLast())+["main.npdm"] }) else {
                     throw Problem("В ExeFS отсутствует main.npdm.")
@@ -316,17 +477,33 @@ enum ForgePort {
                     }
                 }
             } else {
-                let (entry,exe) = ports[0]
-                id = try tree.nro(Part(exe))
+                let (entry, exe) = candidate
+                if paths.count > 1 {
+                    name = suffix(exe).map { String(exe.lastPathComponent.dropLast($0.count)) }
+                        ?? exe.deletingPathExtension().lastPathComponent
+                }
+                id = try loadPort(exe, workspace: workspace, tree: &tree)
                 let root = Array(entry.dropLast())
-                for (path,u) in files where u != exe && path.starts(with:root) {
+                // Preserve loose resources and embedded RomFS modules, exclude other
+                // entry points and subtrees belonging to nested games.
+                let entries = Set(ports.map { $0.1 })
+                let hasSiblingExeFS = mains.contains { $0.0.dropLast(2).elementsEqual(root) }
+                var otherRoots = Set<[String]>()
+                for (index, other) in candidates.enumerated() where index != choice {
+                    let dir = Array(other.0.dropLast(index < mains.count ? 2 : 1))
+                    if dir.count > root.count && dir.starts(with: root) { otherRoots.insert(dir) }
+                }
+                for (path,u) in files where !entries.contains(u) && path.starts(with:root) {
+                    if !otherRoots.isEmpty && (root.count..<path.count).contains(where: {
+                        otherRoots.contains(Array(path.prefix($0)))
+                    }) { continue }
                     var rel = Array(path.dropFirst(root.count))
+                    if hasSiblingExeFS && rel.first?.lowercased() == "exefs" { continue }
                     if rel.first?.lowercased() == "romfs" { rel.removeFirst() }
                     try tree.add(rel,Part(u))
                 }
             }
         }
-        let name = folder ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         let title = String(name.filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" }.prefix(36))
         let archive = try tree.write(target,id:id,title:title.isEmpty ? "Игра" : title)
         var pending = [2] // RomFS root

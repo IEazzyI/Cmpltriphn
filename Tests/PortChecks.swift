@@ -41,6 +41,63 @@ import CryptoKit
             if i == 0 { precondition(data == d) }
             if i == 2 { precondition(data == payload) }
         }
+        let renamed = tmp.appendingPathComponent("Renamed")
+        try fm.createDirectory(at: renamed, withIntermediateDirectories: true)
+        let binary = renamed.appendingPathComponent("app.bin")
+        try d.write(to: binary)
+        precondition(ForgePort.isPort(binary))
+        let direct = try ForgePort.prepare(binary, target: out)
+        precondition(direct?.archive.pathExtension == "nup")
+        let registry = renamed.appendingPathComponent("romfs/.nrr")
+        try fm.createDirectory(at: registry, withIntermediateDirectories: true)
+        try payload.write(to: registry.appendingPathComponent("module.nrr"))
+        try payload.write(to: renamed.appendingPathComponent(".DS_Store"))
+        let auto = try ForgePort.prepare(renamed, target: out)
+        precondition(auto?.resourceCount == 1 && auto?.resourceBytes == Int64(payload.count))
+        let mislabeled = tmp.appendingPathComponent("Uncompressed.nro.zst")
+        var aset = Data(count: 56)
+        aset.replaceSubrange(0..<4, with: "ASET".utf8)
+        aset[8] = 56
+        aset[16] = UInt8(payload.count)
+        try (d + aset + payload).write(to: mislabeled)
+        let embedded = try ForgePort.prepare(mislabeled, target: out)
+        precondition(embedded?.archive.lastPathComponent.hasPrefix("Uncompressed [") == true)
+        let second = input.appendingPathComponent("Second.NRO")
+        try d.write(to: second)
+        let nested = input.appendingPathComponent("Nested")
+        let romfs = input.appendingPathComponent("romfs")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try fm.createDirectory(at: romfs, withIntermediateDirectories: true)
+        try d.write(to: nested.appendingPathComponent("Third.nro"))
+        try payload.write(to: nested.appendingPathComponent("private.bin"))
+        try payload.write(to: romfs.appendingPathComponent("module.nro"))
+        do {
+            _ = try ForgePort.prepare(input, target: out)
+            fatalError("expected a choice")
+        } catch let request as ForgePort.Selection {
+            precondition(request.paths == ["Demo.nro", "Nested/Third.nro", "Second.NRO"])
+        }
+        let chosen = try ForgePort.prepare(input, target: out, selected: "Second.NRO")
+        precondition(chosen?.resourceCount == 2 && chosen?.resourceBytes == Int64(2 * payload.count))
+        let nestedGame = try ForgePort.prepare(input, target: out, selected: "Nested/Third.nro")
+        precondition(nestedGame?.resourceCount == 1)
+        try fm.removeItem(at: second)
+        do {
+            _ = try ForgePort.prepare(input, target: out, selected: "Second.NRO")
+            fatalError("missing selection must not pick another game")
+        } catch is ForgePort.Problem {}
+        for ext in ["nrolz", "snro", "nro.szs", "nro.zs", "nro.zst"] {
+            let packed = tmp.appendingPathComponent("Invalid." + ext)
+            precondition(ForgePort.isPort(packed))
+            try payload.write(to: packed)
+            do { _ = try ForgePort.prepare(packed, target: out); fatalError("bad wrapper") }
+            catch is ForgePort.Problem {}
+        }
+        word(28, 3)
+        try d.write(to: exe)
+        do { _ = try ForgePort.prepare(exe, target: out); fatalError("missing NRA0") }
+        catch is ForgePort.Problem {}
+        word(28, 0)
         word(24,4096)
         try d.write(to:exe)
         do { _ = try ForgePort.prepare(exe,target:out); fatalError("invalid size") }
