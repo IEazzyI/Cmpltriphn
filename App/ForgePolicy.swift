@@ -12,6 +12,27 @@ struct ForgePolicy: Equatable, Codable {
         editable.contains(Self.aliases[key] ?? key)
     }
 
+    // front_pad.m and front_edit.m use French localization keys with English
+    // fallbacks. Match only live settings, never capture, saves, cheats or quit.
+    func lockedMenuTitles(in bundle: Bundle = .main) -> [String] {
+        let rows = [
+            ("layout", "Disposition tactile", "Touch layout"),
+            ("layout", "Modifier les contrôles", "Edit controls"),
+            ("show_fps", "Afficher les fps", "Show FPS"),
+            ("show_fps", "HUD perf", "Perf HUD"),
+            ("mode", "Mode Console", "Console Mode"),
+            ("picture", "Image", "Picture"),
+            ("DM_RUMBLE", "Vibrations du jeu", "Game rumble"),
+            ("DM_TOUCH_HAPTICS", "Retour tactile", "Touch feedback"),
+            ("low_latency", "Faible latence", "Low latency"),
+            ("present_sharp", "Netteté (RCAS)", "Sharpness (RCAS)"),
+            ("DM_LIVE_SHADERS", "Shaders manquants", "Missing shaders")
+        ]
+        return rows.compactMap { key, french, fallback in
+            allows(key) ? nil : bundle.localizedString(forKey: french, value: fallback, table: nil)
+        }
+    }
+
     static func read(_ folder: URL) -> Self? {
         let url = folder.appendingPathComponent(filename)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }

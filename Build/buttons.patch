@@ -374,24 +374,27 @@
      /// The picture is on an external display and this screen is the controller.
      @Published var onDisplay = false
  }
-@@ -210,6 +211,8 @@
+@@ -210,6 +211,9 @@
              syncedTVToHost = true
          }
          padTimer?.invalidate(); padTimer = nil
 +        if let gameID { ForgeButtons.importIfNeeded(gameID, directory: Engine.gameDir(gameID)) }
-+        model?.customDrawer = ForgeInstallControls(raw, gameID, gameID.map { ForgeButtons.file(Engine.gameDir($0)).path }, ForgeAccess.restricted)
++        model?.customDrawer = ForgeInstallControls(raw, gameID, gameID.map { ForgeButtons.file(Engine.gameDir($0)).path },
++                                                  ForgeAccess.lockedMenuTitles, ForgeAccess.allows("layout"))
          let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()
          self.pad = pad
          pad.isHidden = guideUp
-@@ -327,7 +330,7 @@
+@@ -327,8 +331,8 @@
          if telemetryTimer == nil {
              telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshTvTelemetry() }
          }
 -        if tvMenu?.menu == nil, let raw = gameapp_game_menu() {   // nil until the host is loaded: asked again at the next update
-+        if !ForgeAccess.restricted, tvMenu?.menu == nil, let raw = gameapp_game_menu() {   // nil until the host is loaded: asked again at the next update
-             tvMenu?.menu = Unmanaged<UIMenu>.fromOpaque(raw).takeRetainedValue()
+-            tvMenu?.menu = Unmanaged<UIMenu>.fromOpaque(raw).takeRetainedValue()
++        if tvMenu?.menu == nil {
++            tvMenu?.menu = ForgeGameMenu(ForgeAccess.lockedMenuTitles)
          }
          tvMenu?.isHidden = tvMenu?.menu == nil
+         tvCover?.frame = view.bounds
 --- a/ios-app/HyperCore/Build/PlayerView.swift
 +++ b/ios-app/HyperCore/Build/PlayerView.swift
 @@ -121,7 +121,7 @@
@@ -403,28 +406,16 @@
                  GeometryReader { geo in
                      VStack {
                          HStack {
-@@ -150,7 +150,19 @@
-                 }
-             }
- 
--            if controls {
-+            if controls && ForgeAccess.restricted {
-+                VStack {
-+                    HStack(spacing: 18) {
-+                        Button("Закрыть") { controls = false }
-+                        Button("Снимок") { captureScreenshot() }
-+                        Button("Сохранить") { takeSaveCheckpoint() }.disabled(savingCheckpoint)
-+                        if let tid = gameID, GameGuide.hasContent(tid) { Button("Карта") { controls = false; openGuide() } }
-+                        Button("Выйти", role: .destructive) { askQuit = true }
-+                    }
-+                    .font(.footnote.bold()).padding().background(.ultraThinMaterial, in: Capsule())
-+                    Spacer()
-+                }
-+            } else if controls {
-                 GeometryReader { geo in
-                     PlayerGameBarOverlay(
-                         title: title,
-@@ -281,11 +293,17 @@
+@@ -141,7 +141,7 @@
+                             }
+                             .buttonStyle(.plain)
+                             .accessibilityIdentifier("player-drawer-trigger")
+-                            .padding(.top, max(6, geo.safeAreaInsets.top))
++                            .padding(.top, max(6, geo.safeAreaInsets.top) + (screen.padUp ? 54 : 0))
+                             Spacer()
+                         }
+                         Spacer()
+@@ -281,11 +281,17 @@
              gamepad.stop()
          }
          .sheet(isPresented: $amiiboSheet) { amiiboSheetBody }
@@ -442,3 +433,153 @@
              let next: ScreenCounterMode = (counterMode == .hud) ? .off : .hud
              counterMode = next
              InGameLiveBridge.setCounterMode(next, gameID: gameID)
+@@ -643,6 +649,7 @@
+                 counterMode = next
+                 InGameLiveBridge.setCounterMode(next, gameID: gameID)
+             }
++            .disabled(!ForgeAccess.allows("show_fps"))
+ 
+             barButton(
+                 symbol: "tv",
+@@ -794,6 +801,7 @@
+             }
+         }
+         .overlay(focusRing(for: .counterMode))
++        .disabled(!ForgeAccess.allows("show_fps"))
+ 
+         Divider().overlay(Theme.line)
+ 
+@@ -812,6 +820,7 @@
+             }
+         }
+         .overlay(focusRing(for: .consoleMode))
++        .disabled(!ForgeAccess.allows("mode"))
+ 
+         Divider().overlay(Theme.line)
+ 
+@@ -828,6 +837,7 @@
+             }
+         }
+         .overlay(focusRing(for: .pictureFill))
++        .disabled(!ForgeAccess.allows("picture"))
+ 
+         if InGameLiveBridge.isLowLatencySupported {
+             Divider().overlay(Theme.line)
+@@ -852,6 +862,7 @@
+                 .tint(Theme.ok)
+             }
+             .overlay(focusRing(for: .lowLatency))
++            .disabled(!ForgeAccess.allows("low_latency"))
+         }
+ 
+         if InGameLiveBridge.isSharpnessSupported {
+@@ -875,6 +886,7 @@
+                 }
+             }
+             .overlay(focusRing(for: .sharpness))
++            .disabled(!ForgeAccess.allows("present_sharp"))
+         }
+ 
+         Divider().overlay(Theme.line)
+@@ -896,6 +908,7 @@
+                 .fixedSize(horizontal: false, vertical: true)
+         }
+         .overlay(focusRing(for: .liveShaders))
++        .disabled(!ForgeAccess.allows("DM_LIVE_SHADERS"))
+ 
+         if gameID != nil {
+             Divider().overlay(Theme.line)
+@@ -919,6 +932,7 @@
+                 }
+             }
+             .overlay(focusRing(for: .padLayout))
++            .disabled(!ForgeAccess.allows("layout"))
+             Divider().overlay(Theme.line)
+         }
+ 
+@@ -943,6 +957,7 @@
+             .tint(Theme.accent)
+         }
+         .overlay(focusRing(for: .gameRumble))
++        .disabled(!ForgeAccess.allows("DM_RUMBLE"))
+ 
+         Divider().overlay(Theme.line)
+ 
+@@ -967,6 +982,7 @@
+             .tint(Theme.accent)
+         }
+         .overlay(focusRing(for: .touchFeedback))
++        .disabled(!ForgeAccess.allows("DM_TOUCH_HAPTICS"))
+ 
+         Divider().overlay(Theme.line)
+ 
+@@ -1104,6 +1120,7 @@
+                     .accessibilityIdentifier("player-apply-and-quit")
+                 }
+             }
++            .disabled(ForgeAccess.restricted)
+         }
+     }
+ 
+@@ -1175,22 +1192,27 @@
+                 }
+             }
+         case .cycleCounter(let delta):
++            guard ForgeAccess.allows("show_fps") else { return }
+             let all = ScreenCounterMode.allCases
+             let idx = all.firstIndex(of: counterMode) ?? 0
+             let next = all[(idx + delta + all.count) % all.count]
+             counterMode = next
+             InGameLiveBridge.setCounterMode(next, gameID: gameID)
+         case .toggleConsoleMode:
++            guard ForgeAccess.allows("mode") else { return }
+             consoleMode = (consoleMode == 0) ? 1 : 0
+             InGameLiveBridge.setConsoleMode(consoleMode, gameID: gameID)
+         case .stepPictureMode(let delta):
++            guard ForgeAccess.allows("picture") else { return }
+             pictureMode = pictureMode.stepped(delta)
+             InGameLiveBridge.setPictureMode(pictureMode, gameID: gameID)
+         case .toggleLowLatency:
++            guard ForgeAccess.allows("low_latency") else { return }
+             guard InGameLiveBridge.isLowLatencySupported else { return }
+             lowLatency.toggle()
+             InGameLiveBridge.setLowLatency(lowLatency, gameID: gameID)
+         case .stepSharpness(let delta):
++            guard ForgeAccess.allows("present_sharp") else { return }
+             guard InGameLiveBridge.isSharpnessSupported else { return }
+             let steps = [0, 250, 500, 750, 1000]
+             let idx = steps.firstIndex(of: closestSharpStep(sharpMilli)) ?? 0
+@@ -1198,21 +1220,25 @@
+             sharpMilli = next
+             InGameLiveBridge.setSharpnessMilli(next, gameID: gameID)
+         case .stepLiveShaders(let delta):
++            guard ForgeAccess.allows("DM_LIVE_SHADERS") else { return }
+             let modes = ["pause", "skip", "off"]
+             let idx = modes.firstIndex(of: liveShaders) ?? 0
+             let next = modes[(idx + delta + modes.count) % modes.count]
+             liveShaders = next
+             InGameLiveBridge.setLiveShaders(next, gameID: gameID)
+         case .stepPadLayout(let delta):
++            guard ForgeAccess.allows("layout") else { return }
+             guard !offeredLayouts.isEmpty else { return }
+             let idx = offeredLayouts.firstIndex(of: padLayout) ?? 0
+             let next = offeredLayouts[(idx + delta + offeredLayouts.count) % offeredLayouts.count]
+             padLayout = next
+             InGameLiveBridge.setPadLayout(next)
+         case .toggleGameRumble:
++            guard ForgeAccess.allows("DM_RUMBLE") else { return }
+             gameRumble.toggle()
+             InGameLiveBridge.setGameRumble(gameRumble, gameID: gameID)
+         case .toggleTouchFeedback:
++            guard ForgeAccess.allows("DM_TOUCH_HAPTICS") else { return }
+             touchFeedback.toggle()
+             InGameLiveBridge.setTouchFeedback(touchFeedback)
+         case .openAmiibo:
+@@ -1220,6 +1246,7 @@
+         case .saveCheckpoint:
+             onSaveCheckpoint()
+         case .selectPreset(let idx):
++            guard !ForgeAccess.restricted else { return }
+             guard let gid = gameID, !gid.isEmpty else { return }
+             let keys = ["coolboost", GameSettingsFile.autoTuneAllows40(gid) ? "quality_40" : "standard", "turbo_fps", "memory"]
+             guard keys.indices.contains(idx) else { return }

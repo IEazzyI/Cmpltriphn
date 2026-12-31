@@ -18,15 +18,27 @@ struct ButtonChecks {
         for size in [wide, tall] {
             let set = T.set(for: size)
             let g = T.placed(T.Screen(size: size), scale: 1, stick: nil)
-            precondition(!B.base(B.gear, g).intersects(B.base(B.drawer, g)))
+            let gear = B.base(B.gear, g), drawer = B.base(B.drawer, g)
+            precondition(gear.midX == drawer.midX && abs(drawer.minY - gear.maxY - 8) < 0.001)
+            precondition(gear.midX > g.pill[0].maxX && gear.midX < g.pill[1].minX)
+            for y in [0.0, 0.5, 1.0] {
+                var saved = B()
+                for i in [B.gear, B.drawer] {
+                    saved.update(i, T.Move(dx: 0.5, dy: y, scale: 2), set)
+                }
+                let top = saved.frame(B.gear, g, size), bottom = saved.frame(B.drawer, g, size)
+                precondition(!top.intersects(bottom) && top.midX == bottom.midX)
+                precondition(bottom.minY >= 0 && bottom.maxY <= size.height)
+                precondition(saved.hit(CGPoint(x: bottom.midX, y: bottom.midY), g, size) == B.drawer)
+            }
             for id in B.names.indices {
                 var edits = B()
                 let origin = B.base(id, g)
                 precondition(edits.hit(CGPoint(x: origin.midX, y: origin.midY), g, size) == id)
-                edits.update(id, T.Move(dx: 0.5, dy: 0.5, scale: 1.25), set)
+                edits.update(id, T.Move(dx: 0.5, dy: 0.4, scale: 1.25), set)
                 let new = edits.frame(id, g, size)
                 precondition(abs(new.width - 1.25 * origin.width) < 0.001)
-                precondition(edits.hit(CGPoint(x: size.width/2, y: size.height/2), g, size) == id)
+                precondition(edits.hit(CGPoint(x: size.width/2, y: size.height * 0.4), g, size) == id)
                 for other in 0...B.stick where other != id {
                     precondition(edits.frame(other, g, size) == B.base(other, g))
                 }
@@ -59,6 +71,9 @@ struct ButtonChecks {
         precondition(B.read("legacy", defaults: defaults).values == ["L0": [0.25, 0.35]])
         precondition(ForgePolicy.read(folder) == nil)
         let limited = ForgePolicy(editable: ["fps", "low_latency"])
+        let menuLocks = ForgePolicy(editable: []).lockedMenuTitles()
+        precondition(menuLocks.count == 11 && limited.lockedMenuTitles().count == 10)
+        precondition(ForgePolicy(editable: ["layout", "show_fps"]).lockedMenuTitles().count == 7)
         try ForgePolicy.write(limited, to: folder)
         precondition(ForgePolicy.read(folder) == limited)
         precondition(limited.allows("present_snap") && !limited.allows("DM_PRESET"))

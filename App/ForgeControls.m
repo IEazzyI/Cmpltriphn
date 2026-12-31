@@ -5,6 +5,69 @@
 #import <math.h>
 #import <string.h>
 
+// The host supplies an owned UIMenu. Its actions are rebuilt on demand.
+extern void *gameapp_game_menu(void);
+typedef NSArray<UIMenuElement *> *ForgeMenuRows;
+typedef void (^ForgeMenuProvider)(void (^)(ForgeMenuRows));
+typedef id (*ForgeMenuFactory)(id, SEL, ForgeMenuProvider);
+
+static ForgeMenuRows lockRows(ForgeMenuRows rows, NSSet<NSString *> *titles, BOOL parentLocked) {
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:rows.count];
+    for (UIMenuElement *item in rows) {
+        NSString *title = nil;
+        if ([item isKindOfClass:UIMenu.class]) title = ((UIMenu *)item).title;
+        if ([item isKindOfClass:UIAction.class]) title = ((UIAction *)item).title;
+        BOOL locked = parentLocked || (title.length && [titles containsObject:title]);
+        if ([item isKindOfClass:UIMenu.class]) {
+            UIMenu *menu = (UIMenu *)item;
+            [result addObject:[menu menuByReplacingChildren:lockRows(menu.children,titles,locked)]];
+        } else if (locked && [item isKindOfClass:UIAction.class]) {
+            UIAction *copy = [item copy];
+            copy.attributes |= UIMenuElementAttributesDisabled;
+            [result addObject:copy];
+        } else {
+            [result addObject:item];
+        }
+    }
+    return result;
+}
+
+// Only capture the provider created by the pinned host's synchronous menu
+// factory on the main thread. Restore both factories before UIKit displays it.
+static NSSet<NSString *> *buildingMenu;
+static ForgeMenuFactory cachedFactory, freshFactory;
+static id wrapProvider(id receiver, SEL selector, ForgeMenuProvider provider) {
+    ForgeMenuFactory make = selector == @selector(elementWithProvider:) ? cachedFactory : freshFactory;
+    NSSet *titles = NSThread.isMainThread ? buildingMenu : nil;
+    if (!titles || !provider) return make(receiver,selector,provider);
+    return make(receiver,selector,^(void (^done)(ForgeMenuRows)) {
+        provider(^(ForgeMenuRows rows) { done(lockRows(rows,titles,NO)); });
+    });
+}
+
+UIMenu *ForgeGameMenu(NSArray<NSString *> *lockedTitles) {
+    if (!lockedTitles.count) return (__bridge_transfer UIMenu *)gameapp_game_menu();
+    NSCAssert(NSThread.isMainThread, @"Menus are built on the main thread");
+    Method cached = class_getClassMethod(UIDeferredMenuElement.class,@selector(elementWithProvider:));
+    Method fresh = class_getClassMethod(UIDeferredMenuElement.class,@selector(elementWithUncachedProvider:));
+    if (!cached || !fresh || buildingMenu) return nil;
+    NSSet *titles = [NSSet setWithArray:lockedTitles];
+    cachedFactory = (ForgeMenuFactory)method_getImplementation(cached);
+    freshFactory = (ForgeMenuFactory)method_getImplementation(fresh);
+    buildingMenu = titles;
+    UIMenu *menu;
+    @try {
+        method_setImplementation(cached,(IMP)wrapProvider);
+        method_setImplementation(fresh,(IMP)wrapProvider);
+        menu = (__bridge_transfer UIMenu *)gameapp_game_menu();
+    } @finally {
+        method_setImplementation(fresh,(IMP)freshFactory);
+        method_setImplementation(cached,(IMP)cachedFactory);
+        buildingMenu = nil;
+    }
+    return [menu menuByReplacingChildren:lockRows(menu.children,titles,NO)];
+}
+
 // DmGamepad in the pinned host owns the stick, camera, touch screen and
 // controller state. Intercept only the keys moved by the player.
 static char surfaceKey, colorKey;
@@ -22,7 +85,7 @@ static UIColor *ink(NSInteger index) {
 @property(nonatomic,weak) UIButton *gear;
 @property(nonatomic,strong) UIButton *drawer;
 @property(nonatomic) ptrdiff_t labelsOffset;
-@property(nonatomic) BOOL restricted;
+@property(nonatomic) BOOL layoutAllowed;
 @property(nonatomic) CGPoint defaultGear;
 @property(nonatomic,copy) NSString *profile;
 @property(nonatomic,copy) NSString *buttonPath;
@@ -60,21 +123,25 @@ static UIColor *ink(NSInteger index) {
 - (void)applyPosition:(NSInteger)i {
     UIButton *button = [self menuAt:i];
     if (button) {
-        if (i == 16 && self.restricted) {
-            button.hidden = YES;
-            button.userInteractionEnabled = NO;
-            return;
-        }
         CGRect frame = UIEdgeInsetsInsetRect(self.bounds,self.safeAreaInsets);
         if (CGRectIsEmpty(frame)) return;
         CGPoint center = self.defaultGear;
-        if (i == 17) center.y += MAX(32,self.gear.bounds.size.height/2 + 14);
+        if (i == 17) center.y += self.gear.bounds.size.height/2 + 22;
         NSArray *coords = self.positions[[self slot:i]];
         if (coords.count >= 2) center = CGPointMake([coords[0] doubleValue]*self.bounds.size.width,[coords[1] doubleValue]*self.bounds.size.height);
         CGFloat scale = [self scaleForKey:i];
         CGFloat dx = button.bounds.size.width * scale / 2, dy = button.bounds.size.height * scale / 2;
         center.x = MAX(CGRectGetMinX(frame)+dx, MIN(CGRectGetMaxX(frame)-dx, center.x));
         center.y = MAX(CGRectGetMinY(frame)+dy, MIN(CGRectGetMaxY(frame)-dy, center.y));
+        if (i == 17) {
+            CGRect gear = self.gear.frame;
+            CGRect proposed = CGRectMake(center.x-dx,center.y-dy,2*dx,2*dy);
+            if (CGRectIntersectsRect(CGRectInset(gear,-4,-4),proposed)) {
+                CGFloat below = CGRectGetMaxY(gear) + 8 + dy;
+                center.x = MAX(CGRectGetMinX(frame)+dx, MIN(CGRectGetMaxX(frame)-dx,CGRectGetMidX(gear)));
+                center.y = below + dy <= CGRectGetMaxY(frame) ? below : CGRectGetMinY(gear) - 8 - dy;
+            }
+        }
         button.transform = CGAffineTransformMakeScale(scale,scale);
         button.center = center;
         button.tintColor = ink([self colorIndex:i]);
@@ -119,6 +186,7 @@ static UIColor *ink(NSInteger index) {
     self.positions[[self slot:i]] = @[@(MIN(1,MAX(0,p.x/size.width))), @(MIN(1,MAX(0,p.y/size.height))), @(MAX(0.5,MIN(2,scale)))];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     [self applyPosition:i];
+    if (i == 16) [self applyPosition:17];
     [CATransaction commit];
 }
 - (void)refreshKeys {
@@ -200,7 +268,6 @@ static UIView *hitPad(UIView *pad, SEL cmd, CGPoint p, UIEvent *event) {
         if (hit) return hit;
     }
     UIView *hit = ((UIView *(*)(id,SEL,CGPoint,UIEvent *))padHit)(pad,cmd,p,event);
-    if (surface.restricted && hit == surface.gear) return pad;
     return hit;
 }
 static void layoutPad(UIView *pad, SEL cmd) {
@@ -269,7 +336,7 @@ static ForgeKeySelection *selection(UIView *editor) {
     UIView *pad = object_getIvar(editor, editorPad);
     ForgeControlSurface *surface = objc_getAssociatedObject(pad, &surfaceKey);
     if (!surface) return nil;
-    if (surface.restricted) return nil;
+    if (!surface.layoutAllowed) return nil;
     edit = [ForgeKeySelection new];
     edit.surface = surface;
     edit.before = [surface.positions copy];
@@ -472,7 +539,8 @@ static void installButtonEditor(void) {
     }
 }
 
-BOOL ForgeInstallControls(void *raw, NSString *gameID, NSString *buttonPath, BOOL restricted) {
+BOOL ForgeInstallControls(void *raw, NSString *gameID, NSString *buttonPath,
+                          NSArray<NSString *> *lockedTitles, BOOL layoutAllowed) {
     UIView *pad = (__bridge UIView *)raw;
     if (!pad) return NO;
     Class base = object_getClass(pad);
@@ -481,7 +549,12 @@ BOOL ForgeInstallControls(void *raw, NSString *gameID, NSString *buttonPath, BOO
     Ivar owners = class_getInstanceVariable(base, "_owner");
     Ivar menu = class_getInstanceVariable(base, "_menu");
     UIButton *gear = menu ? object_getIvar(pad,menu) : nil;
-    if (restricted) { gear.hidden = YES; gear.userInteractionEnabled = NO; }
+    if (lockedTitles.count && gear) gear.menu = ForgeGameMenu(lockedTitles);
+    if (!layoutAllowed) {
+        for (UIGestureRecognizer *gesture in gear.gestureRecognizers) {
+            if ([gesture isKindOfClass:UIPanGestureRecognizer.class]) gesture.enabled = NO;
+        }
+    }
     if (!keys || !owners || !gear || strncmp(ivar_getTypeEncoding(keys),"[16@",4) ||
         ![pad respondsToSelector:sel_registerName("recompute")] ||
         ![pad respondsToSelector:sel_registerName("stickR:")] ||
@@ -502,7 +575,7 @@ BOOL ForgeInstallControls(void *raw, NSString *gameID, NSString *buttonPath, BOO
     ForgeControlSurface *surface = [[ForgeControlSurface alloc] initWithFrame:pad.bounds];
     surface.pad = pad;
     surface.gear = gear;
-    surface.restricted = restricted;
+    surface.layoutAllowed = layoutAllowed;
     surface.buttonPath = buttonPath;
     surface.keysOffset = ivar_getOffset(keys);
     if (labels && !strncmp(ivar_getTypeEncoding(labels),"[16@",4)) surface.labelsOffset = ivar_getOffset(labels);
@@ -527,6 +600,6 @@ BOOL ForgeInstallControls(void *raw, NSString *gameID, NSString *buttonPath, BOO
     [pad insertSubview:surface atIndex:0];
     [pad addSubview:drawer];
     [pad setNeedsLayout];
-    if (!restricted) installButtonEditor();
+    if (layoutAllowed) installButtonEditor();
     return YES;
 }

@@ -7,6 +7,7 @@ enum ForgeAccess {
     }
     static let rules = embeddedFolder.flatMap { ForgePolicy.read($0) }
     static var restricted: Bool { rules != nil }
+    static var lockedMenuTitles: [String] { rules?.lockedMenuTitles() ?? [] }
     static func allows(_ key: String) -> Bool { rules?.allows(key) ?? true }
     static var hasSettings: Bool { !restricted || rules?.editable.isEmpty == false }
 
@@ -143,7 +144,7 @@ struct ForgePermissions: View {
                         Button("Разрешить всё") { allowed = Self.all }
                         Button("Запретить всё") { allowed.removeAll() }
                     } footer: {
-                        Text("Включи то, что игрок сможет менять. Остальные параметры сохранят твои значения. При ограничениях профили и быстрые настройки в игре недоступны. Некоторые пункты зависят от игры и устройства.")
+                        Text("Включи то, что игрок сможет менять. В обоих игровых меню закрытые параметры и смена профиля будут неактивны. Некоторые пункты зависят от игры и устройства.")
                     }
                     Section("Разрешено · \(allowed.count) из \(Self.all.count)") {
                         ForEach(Self.options.indices, id: \.self) { index in

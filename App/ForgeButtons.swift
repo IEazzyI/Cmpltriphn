@@ -83,7 +83,7 @@ struct ForgeButtons {
             default: return CGRect(x: x-w, y: y+inner, width: 2*w, height: r-inner)
             }
         case gear: return circle(g.swap, g.swapR)
-        case drawer: return CGRect(x: g.swap.x - 22, y: g.swap.y + max(32, g.swapR + 14), width: 44, height: 28)
+        case drawer: return CGRect(x: g.swap.x - 22, y: g.swap.y + g.swapR + 8, width: 44, height: 28)
         default: return circle(g.stick, g.stickR)
         }
     }
@@ -104,6 +104,17 @@ struct ForgeButtons {
     }
 
     func frame(_ id: Int, _ g: T.Geo, _ size: CGSize) -> CGRect {
+        var r = rawFrame(id, g, size)
+        guard id == Self.drawer else { return r }
+        let gear = rawFrame(Self.gear, g, size)
+        if r.intersects(gear.insetBy(dx: -4, dy: -4)) {
+            r.origin.x = max(0, min(size.width-r.width, gear.midX - r.width/2))
+            r.origin.y = gear.maxY + 8 + r.height <= size.height ? gear.maxY + 8 : gear.minY - 8 - r.height
+        }
+        return r
+    }
+
+    private func rawFrame(_ id: Int, _ g: T.Geo, _ size: CGSize) -> CGRect {
         let box = Self.base(id, g)
         guard id != Self.stick, values[Self.slot(id, T.set(for: size))] != nil else { return box }
         let m = move(id, g, size)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 
 
 def replace_once(path, old, new):
@@ -167,7 +167,12 @@ def ui(base):
     app = base/"ios-app/HyperCore"
     shutil.copyfile(ROOT/"App/ForgeControls.m", app/"App/ForgeControls.m")
     with (app/"Support/Bridging-Header.h").open("a") as header:
-        header.write("\n#import <Foundation/Foundation.h>\nBOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSString * _Nullable path, BOOL restricted);\n")
+        header.write("""
+#import <UIKit/UIKit.h>
+UIMenu * _Nullable ForgeGameMenu(NSArray<NSString *> * _Nonnull lockedTitles);
+BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSString * _Nullable path,
+                          NSArray<NSString *> * _Nonnull lockedTitles, BOOL layoutAllowed);
+""")
     replace_once(project, "PRODUCT_BUNDLE_IDENTIFIER: dev.ibuilder.app", "PRODUCT_BUNDLE_IDENTIFIER: "+ID)
     replace_once(project, 'MARKETING_VERSION: "0.2.6"', f'MARKETING_VERSION: "{VERSION}"')
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')
