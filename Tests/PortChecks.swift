@@ -62,6 +62,43 @@ import CryptoKit
         try (d + aset + payload).write(to: mislabeled)
         let embedded = try ForgePort.prepare(mislabeled, target: out)
         precondition(embedded?.archive.lastPathComponent.hasPrefix("Uncompressed [") == true)
+        let sd = tmp.appendingPathComponent("SD")
+        let home = sd.appendingPathComponent("switch/Port")
+        for folder in ["assets", "romfs", "saves", "more/Other", "documents"] {
+            try fm.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try d.write(to: home.appendingPathComponent("Main.NRO"))
+        try d.write(to: home.appendingPathComponent("more/Other/demo.bin"))
+        try d.write(to: home.appendingPathComponent("romfs/module.nro"))
+        try d.write(to: home.appendingPathComponent("saves/old.nro"))
+        try Data("sdmc:/switch/Port/main.nro\0".utf8).write(to: sd.appendingPathComponent("nextNroPath"))
+        for file in ["prod.keys", "Test.NSP", "more/Other/game.pak", "assets/a.png", "game.pak", "documents/note.txt"] {
+            try payload.write(to: home.appendingPathComponent(file))
+        }
+        try fm.createSymbolicLink(at: home.appendingPathComponent("link.nro"), withDestinationURL: exe)
+        let list = try ForgePort.discover(sd, target: out)
+        let game = "switch/Port/Main.NRO"
+        precondition(list.paths.sorted() == [game, "switch/Port/Test.NSP", "switch/Port/more/Other/demo.bin"])
+        precondition(ForgePort.matches(list.paths, hint: list.hint) == [game])
+        precondition(ForgePort.matches(list.paths, hint: "../Main.NRO").isEmpty)
+        precondition(ForgePort.matches(["One/main.nro", "Two/main.nro"], hint: "switch/main.nro").count == 2)
+        let narrow = try ForgePort.prepare(sd, target: out, selected: game, search: true)
+        precondition(narrow?.resourceCount == 3 && narrow?.resourceBytes == Int64(d.count + 2 * payload.count))
+        let broad = try ForgePort.prepare(sd, target: out, selected: game, search: true, allResources: true)
+        precondition(broad?.resourceCount == 4)
+        let image = try ForgePort.prepare(sd, target: out, selected: "switch/Port/Test.NSP", search: true)
+        let imageBytes = try Data(contentsOf: image!.archive)
+        precondition(imageBytes == payload)
+        do {
+            _ = try ForgePort.prepare(sd, target: out, selected: "switch/Port/Test.NSP", search: true)
+            fatalError("must not overwrite an existing image")
+        } catch is ForgePort.Problem {}
+        let appCache = out.appendingPathComponent("05F015707B4D8000")
+        try fm.createDirectory(at: appCache, withIntermediateDirectories: true)
+        try d.write(to: appCache.appendingPathComponent("cache.nro"))
+        let local = try ForgePort.discover(out, target: out)
+        precondition(!local.paths.contains(where: { $0.contains("cache.nro") }))
+        print("NRO discovery, resources and forwarder matching passed")
         let second = input.appendingPathComponent("Second.NRO")
         try d.write(to: second)
         let nested = input.appendingPathComponent("Nested")

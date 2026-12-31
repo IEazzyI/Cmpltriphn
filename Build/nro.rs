@@ -1065,6 +1065,29 @@ pub fn collect(files: &[RomfsFile], out: &Path) -> std::io::Result<Collected> {
     collect_with_zstd(files, out, None)
 }
 
+// A forwarder names an external executable on the Switch SD card. Retain
+// a comparison hint only. Never open the untrusted path on the host.
+pub(crate) fn remember_target(docs: &Path, tid: &str, files: &[RomfsFile]) {
+    if tid.len() != 16 || !tid.bytes().all(|c| c.is_ascii_hexdigit()) { return; }
+    let hint = docs.join(format!(".nxforge-{}.nro-path", tid.to_ascii_uppercase()));
+    let _ = fs::remove_file(&hint);
+    let Some(file) = files.iter().find(|f| f.path.eq_ignore_ascii_case("nextNroPath")) else { return };
+    if file.len == 0 || file.len > 4096 { return; }
+    let Ok(data) = file.read(0, file.len as usize) else { return };
+    if data.len() as u64 != file.len { return; }
+    let bytes = data.split(|b| *b == 0).next().unwrap_or_default();
+    let Ok(value) = std::str::from_utf8(bytes) else { return };
+    let value = value.trim().replace('\\', "/");
+    let path = value.strip_prefix("sdmc:").unwrap_or(&value).trim_start_matches('/');
+    if path.chars().any(char::is_control) || path.contains(':')
+        || path.split('/').any(|p| matches!(p, "" | "." | "..")) { return; }
+    let lower = path.to_ascii_lowercase();
+    if [".nro", ".nrolz", ".snro", ".nro.zs", ".nro.zst", ".nro.szs"]
+        .iter().any(|ext| lower.ends_with(*ext)) {
+        let _ = crate::util::write_atomic(&hint, path.as_bytes());
+    }
+}
+
 pub(crate) fn is_registry(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("nrr"))
 }
@@ -1703,6 +1726,19 @@ mod tests {
         assert_eq!(nro_size(&nro(0x1000, 0)[..0x3f]), None);
         assert_eq!(nro_size(&[0u8; 0x40]), None);
         assert_eq!(nro_size(&nro(0x40, 0)), None);
+    }
+
+    #[test]
+    fn forwarder_hints_are_title_scoped_and_never_traversed() {
+        let d = TempDir::new("forwarder-hint");
+        let tid = "05F015707B4D8000";
+        let hint = d.join(format!(".nxforge-{tid}.nro-path"));
+        let data = file("nextNroPath", b"sdmc:/switch/My Game/Main.NRO\0ignored".to_vec());
+        remember_target(d.path(), tid, &[data]);
+        assert_eq!(fs::read_to_string(&hint).unwrap(), "switch/My Game/Main.NRO");
+        let bad = file("nextNroPath", b"sdmc:/../other.nro".to_vec());
+        remember_target(d.path(), tid, &[bad]);
+        assert!(!hint.exists());
     }
 
     #[test]

@@ -268,7 +268,7 @@ enum ForgePort {
         case frame = 1, zstd, nrolz, yaz0
     }
 
-    private static func suffix(_ url: URL) -> String? {
+    static func suffix(_ url: URL) -> String? {
         let name = url.lastPathComponent.lowercased()
         return [".nro", ".nrolz", ".snro", ".nro.szs", ".nro.zs", ".nro.zst"].first { name.hasSuffix($0) }
     }
@@ -391,7 +391,101 @@ enum ForgePort {
         let paths: [String]
     }
 
-    static func prepare(_ url: URL, target: URL, selected: String? = nil) throws -> Receipt? {
+    static let archives: Set<String> = ["nsp", "nsz", "xci", "nup"]
+    private static let excluded: Set<String> = ["keys", "pem", "p12", "pfx", "mobileprovision", "ipa", "xcz"]
+
+    // Hints from another device are compared to enumerated names only. Never
+    // construct a local URL from a path supplied by a launcher.
+    static func matches(_ paths: [String], hint: String?) -> [String] {
+        guard var wanted = hint?.lowercased(), !wanted.isEmpty else { return [] }
+        if wanted.hasPrefix("sdmc:") { wanted.removeFirst(5) }
+        let components = wanted.split(separator: "/")
+        guard let file = components.last, !components.contains(".."), !components.contains(".") else { return [] }
+        let key = components.joined(separator: "/")
+        let exact = paths.filter { $0.lowercased() == key || $0.lowercased().hasSuffix("/" + key) }
+        if !exact.isEmpty { return exact }
+        return paths.filter { $0.lowercased().split(separator: "/").last == file }
+    }
+
+    struct Index {
+        typealias Item = (path: [String], url: URL)
+        var files = [Item]()
+        var mains = [Item]()
+        var ports = [Item]()
+        var images = [Item]()
+        var candidates: [Item] { mains + ports + images }
+        var paths: [String] { candidates.map { $0.path.joined(separator: "/") } }
+        var hint: String?
+    }
+
+    static func discover(_ url: URL, target: URL) throws -> Index {
+        let scope = url.startAccessingSecurityScopedResource()
+        defer { if scope { url.stopAccessingSecurityScopedResource() } }
+        return try index(url, target: target, search: true)
+    }
+
+    private static func index(_ url: URL, target: URL, search: Bool) throws -> Index {
+        let fm = FileManager.default
+        var result = Index()
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .isRegularFileKey]
+        var visited = 0
+        var hints = Set<String>()
+        func walk(_ root: URL, _ path: [String]) throws {
+            try Task.checkCancellation()
+            guard path.count < 64 else { throw Problem("Слишком много уровней папок. Выбери папку самой игры.") }
+            let games = root.standardizedFileURL.path == target.standardizedFileURL.path
+            for u in try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys)) {
+                try Task.checkCancellation()
+                visited += 1
+                guard visited <= 200000 else { throw Problem("Больше 200 000 файлов и папок. Уточни область поиска.") }
+                let info = try u.resourceValues(forKeys: keys)
+                let name = u.lastPathComponent
+                let lower = name.lowercased()
+                if info.isSymbolicLink == true { continue }
+                if info.isHidden == true || name.hasPrefix(".") {
+                    guard lower == ".nrr", info.isDirectory == true else { continue }
+                }
+                let next = path + [name]
+                if info.isDirectory == true {
+                    // The app's per-title directories contain saves, rewritten
+                    // executables and caches. They are never import sources.
+                    if games && name.count == 16 && name.allSatisfy({ $0.isHexDigit }) { continue }
+                    if ["saves", "save", "save_device", "rewrite-cache", "snapshots"].contains(lower) { continue }
+                    if !search && u.standardizedFileURL.path == target.standardizedFileURL.path { continue }
+                    try walk(u, next)
+                    continue
+                }
+                let ext = u.pathExtension.lowercased()
+                guard info.isRegularFile == true, !excluded.contains(ext),
+                      !["prod.keys", "title.keys", "console.keys", "keys.txt"].contains(lower) else { continue }
+                let item: Index.Item = (next, u)
+                let internalFile = path.contains { ["romfs", "exefs", ".nrr"].contains($0.lowercased()) }
+                if lower == "nextnropath", let p = try? Part(u), p.length <= 4096,
+                   let bytes = try? p.read(0, p.length) {
+                    let value = String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !value.isEmpty { hints.insert(value) }
+                }
+                if !internalFile && archives.contains(ext) {
+                    if search { result.images.append(item) }
+                    continue
+                }
+                result.files.append(item)
+                if name == "main" && path.last?.lowercased() == "exefs" {
+                    result.mains.append(item)
+                } else if !internalFile && (suffix(u) != nil ||
+                            (["", "bin", "dat", "nro0", "elf"].contains(ext) && hasNROHeader(u))) {
+                    result.ports.append(item)
+                }
+            }
+        }
+        try walk(url, [])
+        if hints.count == 1 { result.hint = hints.first }
+        return result
+    }
+
+    static func prepare(_ url: URL, target: URL, selected: String? = nil,
+                        search: Bool = false, allResources: Bool = false) throws -> Receipt? {
         let fm = FileManager.default
         let scope = url.startAccessingSecurityScopedResource()
         defer { if scope { url.stopAccessingSecurityScopedResource() } }
@@ -410,35 +504,11 @@ enum ForgePort {
             }
             id = try loadPort(url, workspace: workspace, tree: &tree)
         } else {
-            var files = [([String],URL)]()
-            func walk(_ root:URL, _ path:[String]) throws {
-                try Task.checkCancellation()
-                guard path.count < 64 else { throw bad }
-                for u in try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil) {
-                    let info = try u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isHiddenKey])
-                    if info.isHidden == true || u.lastPathComponent.hasPrefix(".") {
-                        guard u.lastPathComponent.lowercased() == ".nrr", info.isDirectory == true else { continue }
-                    }
-                    guard info.isSymbolicLink != true, files.count < 200000 else { throw bad }
-                    let next = path + [u.lastPathComponent]
-                    if info.isDirectory == true { try walk(u,next) }
-                    else { files.append((next,u)) }
-                }
-            }
-            try walk(url,[])
-            let mains = files.filter { $0.0.last == "main" && $0.0.dropLast().last?.lowercased() == "exefs" }
-            var ports = files.filter { path, file in
-                suffix(file) != nil && !path.dropLast().contains { ["romfs", "exefs"].contains($0.lowercased()) }
-            }
-            if mains.isEmpty && ports.isEmpty {
-                ports = files.filter { path, file in
-                    path.count == 1 && ["", "bin"].contains(file.pathExtension.lowercased()) && hasNROHeader(file)
-                }
-                if ports.isEmpty { ports = files.filter { suffix($0.1) != nil } }
-            }
-            let candidates = mains + ports
+            let found = try index(url, target: target, search: search)
+            let files = found.files, mains = found.mains, ports = found.ports
+            let candidates = found.candidates
             if candidates.isEmpty && selected == nil { return nil }
-            let paths = candidates.map { $0.0.joined(separator: "/") }
+            let paths = found.paths
             let choice: Int
             if let selected {
                 guard let index = paths.firstIndex(of: selected) else {
@@ -451,7 +521,22 @@ enum ForgePort {
                 throw Selection(folder: url, paths: paths.sorted())
             }
             let candidate = candidates[choice]
-            if choice < mains.count {
+            if choice >= mains.count + ports.count {
+                let src = candidate.url
+                let dest = target.appendingPathComponent(src.lastPathComponent)
+                try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                if src.standardizedFileURL.path != dest.standardizedFileURL.path {
+                    guard !fm.fileExists(atPath: dest.path) else {
+                        throw Problem("В games уже есть файл с таким именем. Переименуй один из файлов.")
+                    }
+                    let staging = target.appendingPathComponent("." + UUID().uuidString + ".partial")
+                    defer { try? fm.removeItem(at: staging) }
+                    try fm.copyItem(at: src, to: staging)
+                    try Task.checkCancellation()
+                    try fm.moveItem(at: staging, to: dest)
+                }
+                return Receipt(archive: dest, resourceCount: 0, resourceBytes: 0)
+            } else if choice < mains.count {
                 let main = candidate
                 if paths.count > 1, main.0.count > 2 { name = main.0[main.0.count - 3] }
                 let root = Array(main.0.dropLast(2))
@@ -478,18 +563,20 @@ enum ForgePort {
                 }
             } else {
                 let (entry, exe) = candidate
-                if paths.count > 1 {
+                if paths.count > 1 || search {
                     name = suffix(exe).map { String(exe.lastPathComponent.dropLast($0.count)) }
                         ?? exe.deletingPathExtension().lastPathComponent
                 }
                 id = try loadPort(exe, workspace: workspace, tree: &tree)
                 let root = Array(entry.dropLast())
+                let stem = (suffix(exe).map { String(exe.lastPathComponent.dropLast($0.count)) }
+                    ?? exe.deletingPathExtension().lastPathComponent).lowercased()
                 // Preserve loose resources and embedded RomFS modules, exclude other
                 // entry points and subtrees belonging to nested games.
                 let entries = Set(ports.map { $0.1 })
                 let hasSiblingExeFS = mains.contains { $0.0.dropLast(2).elementsEqual(root) }
                 var otherRoots = Set<[String]>()
-                for (index, other) in candidates.enumerated() where index != choice {
+                for (index, other) in candidates.prefix(mains.count + ports.count).enumerated() where index != choice {
                     let dir = Array(other.0.dropLast(index < mains.count ? 2 : 1))
                     if dir.count > root.count && dir.starts(with: root) { otherRoots.insert(dir) }
                 }
@@ -498,6 +585,17 @@ enum ForgePort {
                         otherRoots.contains(Array(path.prefix($0)))
                     }) { continue }
                     var rel = Array(path.dropFirst(root.count))
+                    if search && !allResources, let first = rel.first?.lowercased() {
+                        let dirs = ["romfs", ".nrr", "assets", "data", "resources", "res", "gamedata", stem]
+                        let loose = ["pak", "obb", "wad", "pck", "rpa", "vpk", "bundle"]
+                        let named = first.hasPrefix(stem + ".")
+                        let known = ["data.bin", "data.dat", "resource.bin", "game.bin", "game.dat"]
+                        if rel.count > 1 {
+                            if !dirs.contains(first) { continue }
+                        } else if !named && !known.contains(first) && !loose.contains(u.pathExtension.lowercased()) {
+                            continue
+                        }
+                    }
                     if hasSiblingExeFS && rel.first?.lowercased() == "exefs" { continue }
                     if rel.first?.lowercased() == "romfs" { rel.removeFirst() }
                     try tree.add(rel,Part(u))

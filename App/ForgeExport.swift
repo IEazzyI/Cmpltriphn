@@ -5,6 +5,7 @@ import SwiftUI
 struct ForgeExport: View {
     let game: GameEntry
     var classicTarget: ClassicTarget? = nil
+    var findPort: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var chain: ChainRunner
     @StateObject private var writer = IPAExport()
@@ -33,6 +34,9 @@ struct ForgeExport: View {
                         ProgressView("Проверяем файлы игры…")
                     } else if let error = writer.planError {
                         Label(ForgeRussian.display(error), systemImage: "exclamationmark.triangle")
+                        if let findPort, error.localizedCaseInsensitiveContains("NRO") {
+                            Button("Найти NRO и ресурсы") { findPort(); dismiss() }
+                        }
                         Button("Повторить") { Task { await load() } }
                     } else if let plan = writer.plan {
                         planView(plan)

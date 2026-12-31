@@ -22,6 +22,12 @@ struct ForgeDashboard: View {
     @EnvironmentObject private var chain: ChainRunner
     @EnvironmentObject private var queue: BuildQueue
     @State private var pickingKeys = false
+    private struct SearchRequest: Identifiable {
+        let id = UUID()
+        let titleID: String?
+    }
+    @State private var searchRequest: SearchRequest?
+    @State private var pendingSearch: String?
     @State private var loadingKeys = false
     @State private var keyFeedback: String?
     @State private var destination: ClassicTarget?
@@ -69,7 +75,19 @@ struct ForgeDashboard: View {
         }
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
-        .sheet(item: $exportGame) { game in ForgeExport(game: game, classicTarget: destination).environmentObject(chain) }
+        .sheet(item: $exportGame, onDismiss: {
+            if let id = pendingSearch {
+                pendingSearch = nil
+                searchRequest = SearchRequest(titleID: id)
+            }
+        }) { game in
+            ForgeExport(game: game, classicTarget: destination, findPort: { pendingSearch = game.id })
+                .environmentObject(chain)
+        }
+        .sheet(item: $searchRequest) { request in
+            ForgeFindGames(titleID: request.titleID)
+                .environmentObject(library).environmentObject(shelf).environmentObject(chain)
+        }
         .sheet(isPresented: $showAbout) { ForgeAbout() }
         .fileImporter(isPresented: $pickingKeys, allowedContentTypes: [.data]) { selection in
             switch selection {
@@ -113,6 +131,11 @@ struct ForgeDashboard: View {
                 .accessibilityIdentifier("forge-import")
             Text("Выбери образ, обычный или сжатый NRO. Если ресурсы лежат рядом с игрой, выбери всю папку. Если игр несколько, появится список.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button { searchRequest = SearchRequest(titleID: nil) } label: {
+                Label("Найти игры и ресурсы", systemImage: "folder.badge.magnifyingglass")
+                    .frame(maxWidth: .infinity, minHeight: 32)
+            }.buttonStyle(.bordered)
+                .disabled(loadingKeys || chain.running || IPAExport.isExporting)
             Divider()
             Button { pickingKeys = true } label: {
                 HStack(spacing: 10) {
@@ -180,6 +203,9 @@ struct ForgeDashboard: View {
             if item.kind.uppercased() == "NSP", item.size > 0, item.size < 1024 * 1024 {
                 Text("Маленький NSP может быть ярлыком. Если игра поставляется с отдельным NRO, выбери папку с NRO и ресурсами.")
                     .font(.footnote).foregroundStyle(.orange)
+                Button { searchRequest = SearchRequest(titleID: item.game?.id ?? item.titleId) } label: {
+                    Label("Найти NRO для этой игры", systemImage: "magnifyingglass")
+                }.disabled(busy)
             }
             if let id = item.game?.id ?? item.titleId, !id.isEmpty {
                 ForgePrebuild(id: id).disabled(busy)
@@ -339,7 +365,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.14.1") {
+                Section("NXForgeGG 0.15.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

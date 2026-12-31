@@ -222,7 +222,7 @@
      finish_rewrite(ctx)?;
      Ok(out_dir)
  }
-@@ -542,3 +550,61 @@
+@@ -542,3 +550,64 @@
          );
      }
  }
@@ -242,6 +242,9 @@
 +        }
 +    };
 +    if ctx.cancelled() { return Err(PipelineError::Cancelled); }
++    if let Some(tid) = ctx.title_id() {
++        crate::nro::remember_target(ctx.docs.root(), &tid, &files);
++    }
 +    if !files.iter().any(|f| crate::nro::is_registry(&f.path)) {
 +        return Ok(());
 +    }
