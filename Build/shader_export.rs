@@ -27,8 +27,9 @@ fn fingerprint(path: &Path) -> std::io::Result<String> {
             left -= n as u64;
         }
     }
-    let hex = format!("{:x}", hash.finalize());
-    Ok(format!("{len}:{}", &hex[..16]))
+    let digest = hash.finalize();
+    let prefix = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    Ok(format!("{len}:{prefix:016x}"))
 }
 
 // Even a sparse DMROMFS2 stores its file names locally. Look only at
