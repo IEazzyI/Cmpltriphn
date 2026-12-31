@@ -428,9 +428,9 @@ enum ForgePort {
     }
 
     static func isInsideGames(_ file: URL, target: URL) -> Bool {
-        let base = target.resolvingSymlinksInPath().standardizedFileURL.path
-        let path = file.resolvingSymlinksInPath().standardizedFileURL.path
-        return path == base || path.hasPrefix(base + "/")
+        let base = target.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let path = file.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        return !base.isEmpty && path.starts(with: base)
     }
 
     static func discover(_ url: URL, target: URL) throws -> Index {
@@ -549,7 +549,7 @@ enum ForgePort {
             let candidate = candidates[choice]
             if choice >= mains.count + ports.count {
                 let src = candidate.url
-                if isInsideGames(src, target: target) {
+                if url == target || isInsideGames(src, target: target) {
                     return Receipt(archive: src, resourceCount: 0, resourceBytes: 0)
                 }
                 let dest = target.appendingPathComponent(src.lastPathComponent)
@@ -598,7 +598,7 @@ enum ForgePort {
                 }
                 id = try loadPort(exe, workspace: workspace, tree: &tree)
                 let parent = Array(entry.dropLast())
-                let scope = resources ?? (isInsideGames(url, target: target) ? .tree : (search ? .matched : .nearby))
+                let scope = resources ?? ((url == target || isInsideGames(url, target: target)) ? .tree : (search ? .matched : .nearby))
                 let root: [String] = scope == .tree ? [] : parent
                 let stem = (suffix(exe).map { String(exe.lastPathComponent.dropLast($0.count)) }
                     ?? exe.deletingPathExtension().lastPathComponent).lowercased()

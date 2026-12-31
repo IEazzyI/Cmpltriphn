@@ -175,7 +175,13 @@ import CryptoKit
         let found = try ForgePort.discover(root, target: root)
         precondition(found.ports.count == 3 && found.nestedImages.count == 2)
         let kept = try ForgePort.prepare(root, target: root, selected: image, search: true)
-        precondition(kept?.archive.path == root.appendingPathComponent(image).path)
+        let source = root.appendingPathComponent(image)
+        let expected = try fm.attributesOfItem(atPath: source.path)
+        let actual = try fm.attributesOfItem(atPath: kept!.archive.path)
+        precondition(expected[.systemFileNumber] != nil &&
+                     expected[.systemFileNumber] as? NSNumber == actual[.systemFileNumber] as? NSNumber,
+                     "Expected the original file at \(source.path), got \(kept!.archive.path)")
+        precondition(ForgePort.isInsideGames(kept!.archive, target: root))
         precondition(!fm.fileExists(atPath: root.appendingPathComponent("base.nsp").path))
         let receipt = try ForgePort.prepare(root, target: root, selected: game, search: true)!
         precondition(receipt.resourceCount == 6 && receipt.resourceBytes == Int64(6 * data.count))
