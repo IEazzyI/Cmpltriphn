@@ -41,6 +41,7 @@ struct ForgeExport: View {
                         Text(ForgeRussian.display(error)).foregroundStyle(.orange).textSelection(.enabled)
                     }
                     if classicTarget == nil && !loading && !writer.running && writer.result == nil {
+                        ForgePermissions(id: game.id)
                         Button("Другие варианты экспорта") { advanced = true }
                         Text("В расширенном режиме можно вынести RomFS или шейдеры в отдельные файлы.")
                             .font(.footnote).foregroundStyle(.secondary)

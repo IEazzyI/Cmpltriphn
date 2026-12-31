@@ -177,6 +177,9 @@ struct ForgeDashboard: View {
                 Button { shelf.sheet = item } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                     .accessibilityLabel("Параметры игры")
             }
+            if let id = item.game?.id ?? item.titleId, !id.isEmpty {
+                ForgePrebuild(id: id).disabled(busy)
+            }
             if let why = item.staleReason { Text(why).font(.footnote).foregroundStyle(.orange) }
             if item.state == .building {
                 Label("Идёт сборка", systemImage: "gearshape.2.fill").foregroundStyle(Theme.accent)
@@ -332,7 +335,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.8.1") {
+                Section("NXForgeGG 0.13.0") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

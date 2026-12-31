@@ -1,0 +1,444 @@
+--- a/ios-app/HyperCore/Library/TouchLayoutEditor.swift
++++ b/ios-app/HyperCore/Library/TouchLayoutEditor.swift
+@@ -22,11 +22,14 @@
+     @State private var fromDefault = false
+     /// The set being edited: landscape (the game on an iPhone) when the editor opens, then the way the phone is held.
+     @State private var set = 0
+-    @State private var selected: TouchLayoutLogic.Group?
+-    @State private var dragPart = 0
++    @State private var selected: Int?
++    @State private var buttons = ForgeButtons()
+     @State private var dragStart: TouchLayoutLogic.Move?
+     @State private var dragBegan = false
+     @State private var pinchStart: TouchLayoutLogic.Move?
++    @State private var panelLocation: CGPoint?
++    @State private var panelSize = CGSize(width: 360, height: 260)
++    @State private var dragOrigin: CGPoint?
+     @State private var panelHidden = false
+     @State private var confirmDefault = false
+     @State private var error: String?
+@@ -35,6 +38,7 @@
+     @State private var padOpacity = 1.0
+ 
+     private typealias T = TouchLayoutLogic
++    private typealias B = ForgeButtons
+     private var gameFile: URL { Engine.gameDir(titleId).appendingPathComponent("touch_layout.json") }
+     private static var defaultFile: URL { Engine.documents.appendingPathComponent("touch_layout.json") }
+     private var interacting: Bool { dragStart != nil || pinchStart != nil }
+@@ -49,7 +53,7 @@
+                 Color.black
+                 if screen == device {
+                     pad(screen, k: 1)
+-                    panelArea(screen, centreY: screen.size.height * 0.4)
++
+                 } else {
+                     VStack(spacing: 14) {
+                         Spacer(minLength: i.top + 8)
+@@ -60,14 +64,14 @@
+                         Label(set == 0 ? "Tourne le téléphone pour modifier en plein écran, comme en jeu." : "Tiens le téléphone droit pour modifier en plein écran.",
+                               systemImage: "rotate.right")
+                             .font(Theme.body(12)).foregroundStyle(Theme.muted)
+-                        panel(screen)
+-                            .padding(.horizontal, 12)
++                        Spacer().frame(height: min(panelSize.height, device.size.height * 0.38))
+                         Spacer(minLength: i.bottom + 8)
+                     }
+                 }
++                panelArea(screen, device: device)
+             }
+             .ignoresSafeArea()
+-            .onChange(of: T.set(for: device.size)) { _, now in set = now; selected = nil }
++            .onChange(of: T.set(for: device.size)) { _, now in set = now; selected = nil; panelLocation = nil; dragOrigin = nil; dragBegan = false; dragStart = nil; pinchStart = nil }
+         }
+         .statusBarHidden(true)
+         .persistentSystemOverlays(.hidden)
+@@ -96,9 +100,10 @@
+                                                          endPoint: CGPoint(x: g.region.game.midX, y: g.region.game.maxY)))
+             var keys = context
+             keys.opacity = layout.opacity * padOpacity
+-            Self.drawPad(g, in: &keys)
++            Self.drawPad(g, in: &keys, buttons: buttons, size: screen.size)
+             if let selected {
+-                for b in T.boxes(g, selected) {
++                let b = buttons.frame(selected, g, screen.size)
++                do {
+                     let r = b.insetBy(dx: -6, dy: -6)
+                     context.stroke(Path(roundedRect: r, cornerRadius: min(r.width, r.height) / 4), with: .color(accent),
+                                    style: StrokeStyle(lineWidth: 2 / max(k, 0.01), dash: [6 / max(k, 0.01), 4 / max(k, 0.01)]))
+@@ -114,10 +119,24 @@
+         .accessibilityIdentifier("touch-layout-pad")
+     }
+ 
+-    /// Changes the picked group's move, then keeps what the screen allows (the game's own clamp), as the in-game editor does.
+-    private func change(_ screen: T.Screen, _ grp: T.Group, _ edit: (inout T.Move) -> Void) {
++    private func geometry(_ screen: T.Screen) -> T.Geo {
+         var moves = layout.sets[set]
+-        edit(&moves[grp.rawValue])
++        return T.drawn(screen, scale: sizeScale, stick: stickPlace, moves: &moves, writeback: false)
++    }
++
++    private func current(_ id: Int, _ screen: T.Screen) -> T.Move {
++        id == B.stick ? layout.sets[set][0] : buttons.move(id, geometry(screen), screen.size)
++    }
++
++    private func change(_ screen: T.Screen, _ id: Int, _ edit: (inout T.Move) -> Void) {
++        if id != B.stick {
++            var move = current(id, screen)
++            edit(&move)
++            buttons.update(id, move, set)
++            return
++        }
++        var moves = layout.sets[set]
++        edit(&moves[0])
+         _ = T.drawn(screen, scale: sizeScale, stick: stickPlace, moves: &moves, writeback: true)
+         layout.sets[set] = moves
+     }
+@@ -129,16 +148,12 @@
+                 if !dragBegan {
+                     dragBegan = true
+                     let p = CGPoint(x: v.startLocation.x / k, y: v.startLocation.y / k)
+-                    if let hit = T.group(at: p, in: g) {
+-                        selected = hit.group; dragPart = hit.part; dragStart = layout.sets[set][hit.group.rawValue]
+-                    } else {
+-                        selected = nil
+-                    }
+-                }
+-                guard let start = dragStart, let grp = selected else { return }
+-                let sign: Double = grp == .clicks && dragPart == 1 ? -1 : 1   // the right L3 / R3 key moves right when the pair's x grows left
++                    selected = buttons.hit(p, g, screen.size)
++                    dragStart = selected.map { current($0, screen) }
++                }
++                guard let start = dragStart, let grp = selected, v.translation != .zero else { return }
+                 change(screen, grp) {
+-                    $0.dx = start.dx + sign * Double(v.translation.width / k / screen.size.width)
++                    $0.dx = start.dx + Double(v.translation.width / k / screen.size.width)
+                     $0.dy = start.dy + Double(v.translation.height / k / screen.size.height)
+                 }
+             }
+@@ -152,9 +167,9 @@
+                     if let grp = selected, let start = dragStart { change(screen, grp) { $0 = start } }   // the first finger's move is undone
+                     dragStart = nil
+                     let p = CGPoint(x: v.startLocation.x / k, y: v.startLocation.y / k)
+-                    if let hit = T.group(at: p, in: g) { selected = hit.group }
++                    if let hit = buttons.hit(p, g, screen.size) { selected = hit }
+                     guard let grp = selected else { return }
+-                    pinchStart = layout.sets[set][grp.rawValue]
++                    pinchStart = current(grp, screen)
+                 }
+                 guard let start = pinchStart, let grp = selected else { return }
+                 change(screen, grp) { $0.scale = T.clamp(start.scale * Double(v.magnification), T.scaleMin, T.scaleMax) }
+@@ -164,30 +179,45 @@
+ 
+     // MARK: The panel
+ 
+-    @ViewBuilder
+-    private func panelArea(_ screen: T.Screen, centreY: CGFloat) -> some View {
+-        if panelHidden {
+-            Button { panelHidden = false } label: {
+-                Image(systemName: "slider.horizontal.3").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.text)
+-                    .frame(width: 46, height: 46).background(Circle().fill(Theme.surface.opacity(0.92)))
+-            }
+-            .accessibilityLabel(Text("Afficher les réglages"))
+-            .position(x: screen.size.width / 2, y: centreY)
+-        } else {
+-            panel(screen)
+-                .frame(maxWidth: 360)
+-                .padding(.horizontal, 12)
+-                .position(x: screen.size.width / 2, y: centreY)
+-        }
+-    }
+-
+-    private func panel(_ screen: T.Screen) -> some View {
+-        VStack(alignment: .leading, spacing: 10) {
++    private func panelArea(_ screen: T.Screen, device: T.Screen) -> some View {
++        let bounds = T.inset(device.bounds, device.insets).insetBy(dx: 6, dy: 6)
++        let center = panelLocation ?? CGPoint(x: bounds.midX, y: screen == device ? bounds.midY : bounds.maxY)
++        let w = min(bounds.width, panelHidden ? 46 : panelSize.width) / 2
++        let h = min(bounds.height, panelHidden ? 46 : panelSize.height) / 2
++        let x = min(bounds.maxX - w, max(bounds.minX + w, center.x))
++        let y = min(bounds.maxY - h, max(bounds.minY + h, center.y))
++        let handle = DragGesture(minimumDistance: 2, coordinateSpace: .global)
++            .onChanged { value in
++                let origin = dragOrigin ?? CGPoint(x: x, y: y)
++                dragOrigin = origin
++                panelLocation = CGPoint(x: origin.x + value.translation.width, y: origin.y + value.translation.height)
++            }.onEnded { _ in dragOrigin = nil }
++        return Group {
++            if panelHidden {
++                Button { panelHidden = false } label: {
++                    Image(systemName: "slider.horizontal.3").frame(width: 46, height: 46)
++                        .background(Circle().fill(Theme.surface.opacity(0.92)))
++                }.simultaneousGesture(handle)
++            } else {
++                panel(screen, handle: handle)
++                    .frame(width: max(1, min(360, bounds.width)))
++                    .onGeometryChange(for: CGSize.self) { $0.size } action: { panelSize = $0 }
++            }
++        }
++        .position(x: x, y: y)
++    }
++
++    private func panel<G: Gesture>(_ screen: T.Screen, handle: G) -> some View {
++        VStack(alignment: .leading, spacing: 8) {
++            Capsule().fill(Theme.muted).frame(width: 58, height: 5)
++                .frame(maxWidth: .infinity, minHeight: 25)
++                .contentShape(Rectangle()).gesture(handle)
++                .accessibilityLabel("Переместить панель")
+             HStack(spacing: 8) {
+                 Button("Annuler") { dismiss() }
+                     .font(Theme.body(14, .medium)).foregroundStyle(Theme.muted)
+                 Spacer(minLength: 4)
+-                Picker("Disposition", selection: Binding(get: { set }, set: { set = $0; selected = nil })) {
++                Picker("Disposition", selection: Binding(get: { set }, set: { set = $0; panelLocation = nil; selected = nil })) {
+                     Text("Paysage").tag(0)
+                     Text("Portrait").tag(1)
+                 }
+@@ -197,17 +227,33 @@
+                     .font(Theme.body(14, .bold)).foregroundStyle(accent)
+                     .accessibilityIdentifier("touch-layout-save")
+             }
+-            Group {
+-                if let selected {
+-                    title(selected).font(Theme.body(14, .semibold)).foregroundStyle(Theme.text)
++            HStack(spacing: 6) {
++                Menu {
++                    ForEach(0...B.stick, id: \.self) { i in
++                        Button { selected = i } label: { title(i) }
++                    }
++                } label: {
++                    HStack {
++                        if let selected { title(selected) } else { Text("Кнопка") }
++                        Image(systemName: "chevron.down")
++                    }.font(Theme.body(14, .semibold))
++                }
++                Spacer(minLength: 0)
++                if let selected, selected != B.stick {
++                    ForEach(B.palette.indices, id: \.self) { i in
++                        Button { buttons.color(i, for: selected, set) } label: {
++                            Circle().fill(Self.ink(i)).frame(width: 21, height: 21)
++                                .overlay { if buttons.tint(selected, set) == i {
++                                    Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.black)
++                                } }.padding(.vertical, 4)
++                        }
++                    }
+                 } else {
+-                    Text("Touche un bouton pour le choisir, glisse-le pour le déplacer, pince-le pour changer sa taille.")
+-                        .font(Theme.body(12)).foregroundStyle(Theme.muted)
+-                }
+-            }
+-            .fixedSize(horizontal: false, vertical: true)
++                    Text("Перетащи кнопку").font(.footnote).foregroundStyle(Theme.muted)
++                }
++            }
+             sliderRow("Taille", value: Binding(
+-                get: { selected.map { layout.sets[set][$0.rawValue].scale } ?? 1 },
++                get: { selected.map { current($0, screen).scale } ?? 1 },
+                 set: { v in if let grp = selected { change(screen, grp) { $0.scale = (v * 20).rounded() / 20 } } }
+             ), range: T.scaleMin...T.scaleMax)
+             .disabled(selected == nil).opacity(selected == nil ? 0.4 : 1)
+@@ -217,6 +263,7 @@
+             ), range: T.opacityMin...1)
+             HStack(spacing: 14) {
+                 Button("Réinitialiser") {
++                    buttons.reset(set)
+                     layout.sets[set] = T.Layout().sets[set]; layout.opacity = 1; selected = nil
+                 }
+                 Button("Pour tous les jeux") { confirmDefault = true }
+@@ -248,17 +295,8 @@
+         }
+     }
+ 
+-    private func title(_ g: T.Group) -> Text {
+-        switch g {
+-        case .lstick: return Text("Stick gauche")
+-        case .dpad: return Text("Croix directionnelle")
+-        case .face: return Text(verbatim: "A B X Y")
+-        case .lshoulders: return Text(verbatim: "ZL / L")
+-        case .rshoulders: return Text(verbatim: "ZR / R")
+-        case .minus: return Text(verbatim: "\u{2212}")
+-        case .plus: return Text(verbatim: "+")
+-        case .clicks: return Text(verbatim: "L3 / R3")
+-        }
++    private func title(_ id: Int) -> Text {
++        id == B.stick ? Text("Stick gauche") : Text(verbatim: B.names[id])
+     }
+ 
+     // MARK: Files
+@@ -266,6 +304,8 @@
+     private func load() {
+         guard !loaded else { return }
+         loaded = true
++        B.importIfNeeded(titleId, directory: gameFile.deletingLastPathComponent())
++        buttons = B.read(titleId)
+         let r = T.load(gameFile: try? Data(contentsOf: gameFile), defaultFile: try? Data(contentsOf: Self.defaultFile))
+         layout = r.layout; fromDefault = r.fromDefault
+         // What the game starts with: DM_TOUCH_SIZE / DM_TOUCH_STICK from settings.tsv (or the profile), DmGamepad's DmPadScale / DmPadOpacity.
+@@ -282,6 +322,8 @@
+             if asDefault { try data.write(to: Self.defaultFile, options: .atomic) }
+             try FileManager.default.createDirectory(at: gameFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+             try data.write(to: gameFile, options: .atomic)
++            try buttons.export(to: gameFile.deletingLastPathComponent())
++            buttons.save(titleId, asDefault: asDefault)
+             let changed = layout.sets.flatMap { $0 }.filter { !$0.isDefault }.count
+             RunJournal.app("disposition tactile : \(changed) groupe(s) modifié(s), opacité \(Int(layout.opacity * 100)) %\(asDefault ? ", pour tous les jeux" : "")")
+             dismiss()
+@@ -294,27 +336,61 @@
+ 
+     private static let fill = Color.white.opacity(0.14), line = Color.white.opacity(0.38), text = Color.white.opacity(0.6), ring = Color.white.opacity(0.06)
+ 
+-    static func drawPad(_ g: TouchLayoutLogic.Geo, in context: inout GraphicsContext) {
+-        func key(_ path: Path) { context.fill(path, with: .color(fill)); context.stroke(path, with: .color(line), lineWidth: 1.5) }
++    private static func ink(_ i: Int) -> Color {
++        let rgb = B.palette[i]
++        return Color(red: Double(rgb >> 16)/255, green: Double((rgb >> 8) & 255)/255, blue: Double(rgb & 255)/255)
++    }
++
++    static func drawPad(_ g: TouchLayoutLogic.Geo, in output: inout GraphicsContext,
++                        buttons: ForgeButtons = ForgeButtons(), size: CGSize = .zero) {
++        let original = output
++        var context = original
++        var color = Color.white
++        func select(_ id: Int) {
++            color = ink(buttons.tint(id, T.set(for: size)))
++            context = original
++            guard size != .zero else { return }
++            let base = B.base(id, g), frame = buttons.frame(id, g, size)
++            guard base.width > 0, frame != base else { return }
++            context.translateBy(x: frame.midX, y: frame.midY)
++            context.scaleBy(x: frame.width / base.width, y: frame.width / base.width)
++            context.translateBy(x: -base.midX, y: -base.midY)
++        }
++        func key(_ path: Path) { context.fill(path, with: .color(color.opacity(0.14))); context.stroke(path, with: .color(color.opacity(0.55)), lineWidth: 1.5) }
+         func label(_ s: String, _ c: CGPoint, _ size: CGFloat) {
+-            context.draw(Text(verbatim: s).font(.system(size: max(size, 1), weight: .semibold)).foregroundStyle(text), at: c)
++            context.draw(Text(verbatim: s).font(.system(size: max(size, 1), weight: .semibold)).foregroundStyle(color.opacity(0.85)), at: c)
+         }
+         func circle(_ c: CGPoint, _ r: CGFloat) -> Path { Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
+-        for (i, n) in ["A", "B", "X", "Y"].enumerated() { key(circle(g.faceKey[i], g.faceR)); label(n, g.faceKey[i], g.faceR * 0.75) }
++        for (i, n) in ["A", "B", "X", "Y"].enumerated() { select(i); key(circle(g.faceKey[i], g.faceR)); label(n, g.faceKey[i], g.faceR * 0.75) }
++        context = original
++        color = .white
+         let stickRing = circle(g.stick, g.stickR)
+         context.fill(stickRing, with: .color(ring)); context.stroke(stickRing, with: .color(line), lineWidth: 1.5)
+         key(circle(g.stick, g.knobR))
+-        key(dpadPath(g.dpad, g.dpadR))
++        for (turn, id) in [13, 14, 15, 12].enumerated() {
++            select(id)
++            key(dpadPath(g.dpad, g.dpadR, arm: turn))
++        }
+         for (i, n) in ["ZL", "L", "ZR", "R"].enumerated() {
++            select([8, 6, 9, 7][i])
+             key(dropPath(g.drop[i], g.dropR[i], i >= 2, round: g.dropR[i] * 4 / (i == 0 || i == 2 ? 26 : 24)))
+             label(n, g.drop[i], g.dropR[i] * 0.62)
+         }
+-        for (i, n) in ["L3", "R3"].enumerated() { key(circle(g.click[i], g.clickR)); label(n, g.click[i], g.clickR * 0.75) }
++        for (i, n) in ["L3", "R3"].enumerated() { select(4+i); key(circle(g.click[i], g.clickR)); label(n, g.click[i], g.clickR * 0.75) }
+         for (i, n) in ["\u{2212}", "+"].enumerated() {
++            select(11-i)
+             let r = g.pill[i]
+             key(Path(roundedRect: r, cornerRadius: r.height / 2)); label(n, CGPoint(x: r.midX, y: r.midY), r.height * 0.64)
+         }
++        select(B.gear)
+         key(circle(g.swap, g.swapR))
++        label("⚙", g.swap, g.swapR)
++        if size != .zero {
++            select(B.drawer)
++            let r = B.base(B.drawer, g)
++            key(Path(roundedRect: r, cornerRadius: 14))
++            label("☰", CGPoint(x: r.midX, y: r.midY), 14)
++        }
+     }
+ 
+     /// DmGamepad's tangent-rounded teardrop.
+@@ -334,11 +410,11 @@
+     }
+ 
+     /// The D-pad's four rounded arms (the engine's radius is 48u, the arm 17u wide, 11u from the centre).
+-    static func dpadPath(_ c: CGPoint, _ r: CGFloat) -> Path {
++    static func dpadPath(_ c: CGPoint, _ r: CGFloat, arm: Int? = nil) -> Path {
+         guard r > 0 else { return Path() }
+         let w = r * 17 / 48, inner = r * 11 / 48, round = r / 8
+         let path = CGMutablePath()
+-        for turn in 0..<4 {
++        for turn in 0..<4 where arm == nil || turn == arm {
+             let angle = CGFloat(turn) * .pi / 2, cs = cos(angle), sn = sin(angle)
+             let local: [CGPoint] = [CGPoint(x: -w, y: -r), CGPoint(x: w, y: -r), CGPoint(x: w, y: -(inner + w)), CGPoint(x: 0, y: -inner), CGPoint(x: -w, y: -(inner + w))]
+             let v = local.map { CGPoint(x: c.x + $0.x * cs - $0.y * sn, y: c.y + $0.x * sn + $0.y * cs) }
+--- a/ios-app/HyperCore/External/GameScreen.swift
++++ b/ios-app/HyperCore/External/GameScreen.swift
+@@ -8,6 +8,7 @@
+ final class GameScreenModel: ObservableObject {
+     /// The host's touch gamepad is up over the game: its gear has « Quit game », the player's own tap-for-controls is off.
+     @Published var padUp = false
++    @Published var customDrawer = false
+     /// The picture is on an external display and this screen is the controller.
+     @Published var onDisplay = false
+ }
+@@ -210,6 +211,8 @@
+             syncedTVToHost = true
+         }
+         padTimer?.invalidate(); padTimer = nil
++        if let gameID { ForgeButtons.importIfNeeded(gameID, directory: Engine.gameDir(gameID)) }
++        model?.customDrawer = ForgeInstallControls(raw, gameID, gameID.map { ForgeButtons.file(Engine.gameDir($0)).path }, ForgeAccess.restricted)
+         let pad = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()
+         self.pad = pad
+         pad.isHidden = guideUp
+@@ -327,7 +330,7 @@
+         if telemetryTimer == nil {
+             telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshTvTelemetry() }
+         }
+-        if tvMenu?.menu == nil, let raw = gameapp_game_menu() {   // nil until the host is loaded: asked again at the next update
++        if !ForgeAccess.restricted, tvMenu?.menu == nil, let raw = gameapp_game_menu() {   // nil until the host is loaded: asked again at the next update
+             tvMenu?.menu = Unmanaged<UIMenu>.fromOpaque(raw).takeRetainedValue()
+         }
+         tvMenu?.isHidden = tvMenu?.menu == nil
+--- a/ios-app/HyperCore/Build/PlayerView.swift
++++ b/ios-app/HyperCore/Build/PlayerView.swift
+@@ -121,7 +121,7 @@
+                 }
+             }
+ 
+-            if !controls && failure == nil && !quitting {
++            if !controls && !screen.customDrawer && failure == nil && !quitting {
+                 GeometryReader { geo in
+                     VStack {
+                         HStack {
+@@ -150,7 +150,19 @@
+                 }
+             }
+ 
+-            if controls {
++            if controls && ForgeAccess.restricted {
++                VStack {
++                    HStack(spacing: 18) {
++                        Button("Закрыть") { controls = false }
++                        Button("Снимок") { captureScreenshot() }
++                        Button("Сохранить") { takeSaveCheckpoint() }.disabled(savingCheckpoint)
++                        if let tid = gameID, GameGuide.hasContent(tid) { Button("Карта") { controls = false; openGuide() } }
++                        Button("Выйти", role: .destructive) { askQuit = true }
++                    }
++                    .font(.footnote.bold()).padding().background(.ultraThinMaterial, in: Capsule())
++                    Spacer()
++                }
++            } else if controls {
+                 GeometryReader { geo in
+                     PlayerGameBarOverlay(
+                         title: title,
+@@ -281,11 +293,17 @@
+             gamepad.stop()
+         }
+         .sheet(isPresented: $amiiboSheet) { amiiboSheetBody }
++        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ForgeDrawer"))) { _ in
++            guard !guideOpen, !quitting, failure == nil else { return }
++            if !controls { refreshAmiiboState() }
++            withAnimation(overlayAnimation) { controls.toggle() }
++        }
+         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("GameAppAmiiboRequested"))) { _ in
+             refreshAmiiboState()
+             amiiboSheet = true
+         }
+         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("GameAppHudToggleRequested"))) { _ in
++            guard ForgeAccess.allows("show_fps") else { return }
+             let next: ScreenCounterMode = (counterMode == .hud) ? .off : .hud
+             counterMode = next
+             InGameLiveBridge.setCounterMode(next, gameID: gameID)

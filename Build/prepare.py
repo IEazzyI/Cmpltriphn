@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.8.1"
+VERSION = "0.13.0"
 
 
 def replace_once(path, old, new):
@@ -161,8 +161,13 @@ def strings(loc):
 
 def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
+    for patch in ("buttons", "permissions"):
+        subprocess.run(["patch", "-p1", "-i", str(ROOT/f"Build/{patch}.patch")], cwd=base, check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
+    shutil.copyfile(ROOT/"App/ForgeControls.m", app/"App/ForgeControls.m")
+    with (app/"Support/Bridging-Header.h").open("a") as header:
+        header.write("\n#import <Foundation/Foundation.h>\nBOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSString * _Nullable path, BOOL restricted);\n")
     replace_once(project, "PRODUCT_BUNDLE_IDENTIFIER: dev.ibuilder.app", "PRODUCT_BUNDLE_IDENTIFIER: "+ID)
     replace_once(project, 'MARKETING_VERSION: "0.2.6"', f'MARKETING_VERSION: "{VERSION}"')
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')

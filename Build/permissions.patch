@@ -1,0 +1,228 @@
+--- a/ios-app/HyperCore/Library/GameSettingsCard.swift
++++ b/ios-app/HyperCore/Library/GameSettingsCard.swift
+@@ -309,6 +309,7 @@
+     /// Removes rows from settings.tsv (a profile that covers them takes over), legacy names included.
+     @discardableResult
+     static func remove(_ id: String, keys: [String]) -> Bool {
++        guard keys.allSatisfy({ ForgeAccess.allows($0) }) else { return false }
+         let gone = Set(keys + keys.compactMap { legacyKeys[$0] })
+         let all = rows(id)
+         let kept = all.filter { !gone.contains($0.0) }
+@@ -324,6 +325,7 @@
+ 
+     @discardableResult
+     static func set(_ id: String, _ key: String, _ value: String) -> Bool {
++        guard ForgeAccess.allows(key) else { return false }
+         var all = rows(id)
+         if let old = legacyKeys[key] { all.removeAll { $0.0 == old } }
+         if key == "qos_map", let ci = all.firstIndex(where: { $0.0 == "coolboost" && $0.1 == "qos" }) {
+@@ -410,6 +412,7 @@
+ 
+     @discardableResult
+     static func replaceAll(_ id: String, basePreset: String, rows: [String: String]) -> Bool {
++        guard !ForgeAccess.restricted else { return false }
+         var lines = ["DM_PRESET\t\(basePreset)"]
+         var rows = rows
+         // the game's language and its touch controls are the player's, not a profile's: a profile applied keeps them
+@@ -448,6 +451,7 @@
+ 
+     @discardableResult
+     static func applyBuiltInPreset(_ preset: String, to id: String) -> Bool {
++        guard !ForgeAccess.restricted else { return false }
+         let old = self.preset(id)
+         let clearKeys = Set(presetRows(old, for: id).keys)
+             .union(presetRows(preset, for: id).keys)
+@@ -897,7 +901,9 @@
+     /// A setting of the card: always there without a search, else only when its title, its explanation, its choices or its key match.
+     @ViewBuilder private func found<V: View>(_ label: LocalizedStringKey, _ caption: LocalizedStringKey? = nil,
+                                              options: [(String, LocalizedStringKey)] = [], key: String = "", @ViewBuilder _ content: () -> V) -> some View {
+-        if !searching {
++        if !ForgeAccess.allows(key) {
++            EmptyView()
++        } else if !searching {
+             content()
+         } else if SettingsSearchLogic.matches(query, texts: label.searchTexts + (caption?.searchTexts ?? []) + [key]
+             // « Oui », « Non » and « Auto » are on nearly every row: they would find everything
+@@ -907,8 +913,8 @@
+     }
+ 
+     /// A « Segmented » bound to several rows at once, searchable like the others.
+-    private func boundRow(_ label: LocalizedStringKey, caption: LocalizedStringKey, options: [(String, LocalizedStringKey)], selection: Binding<String>) -> some View {
+-        found(label, caption, options: options) { Segmented(label: label, caption: caption, options: options, selection: selection) }
++    private func boundRow(_ key: String, _ label: LocalizedStringKey, caption: LocalizedStringKey, options: [(String, LocalizedStringKey)], selection: Binding<String>) -> some View {
++        found(label, caption, options: options, key: key) { Segmented(label: label, caption: caption, options: options, selection: selection) }
+     }
+ 
+     /// A row on one of the engine's own switches: shown only when the game's launcher.json offers it on this device (the engine keeps the row for the
+@@ -927,7 +933,7 @@
+         let coolMax = GameSettingsFile.effective(id, "coolboost")?.value == "max"
+         let rumble = lr["DM_RUMBLE"]
+         let rumbleOn = rumble != nil && (GameSettingsFile.effective(id, "DM_RUMBLE")?.value ?? rumble?.defaultValue) != rumble?.values.last
+-        if lr.isEmpty, !searching {
++        if lr.isEmpty, !searching, !ForgeAccess.restricted {
+             Text("Les autres réglages de commandes apparaissent une fois le jeu construit : seuls ceux que le jeu et cet appareil gèrent sont proposés.")
+                 .font(Theme.body(11)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+         }
+@@ -1129,16 +1135,18 @@
+                 Text("Ce fichier n'a pas d'identifiant de titre : ses réglages ne peuvent pas être enregistrés.").font(Theme.body(12)).foregroundStyle(Theme.warn)
+             } else {
+                 let lr = GameSettingsFile.launcherRows(id)
++                if !ExportedGame.isPlayer { ForgePermissions(id: id) }
++                if ForgeAccess.allows("layout") { ForgeLayoutLink(id: id) }
+                 SettingsSearchField(query: $query)
+                 GroupCard {
+-                    if searching {
++                    if searching || ForgeAccess.restricted {
+                         VStack(alignment: .leading, spacing: 16) {
+                             found("Profil rapide") { ProfilePicker(id: id, refresh: $refresh) }
+                             essentialRows(lr)
+                             controlsRows(lr)
+                             advancedRows
+                             experimentalRows
+-                            if matchCount == 0 {
++                            if searching && matchCount == 0 {
+                                 Text("Aucun réglage trouvé.").font(Theme.body(13)).foregroundStyle(Theme.muted)
+                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                     .accessibilityIdentifier("settings-search-none")
+@@ -1152,8 +1160,10 @@
+                     }
+                 }
+                 .id(refresh)
+-                comparisonBlock
+-                adviceBlock
++                if !ForgeAccess.restricted {
++                    comparisonBlock
++                    adviceBlock
++                }
+                 Text("Les réglages s'appliquent au prochain lancement du jeu.").font(Theme.body(11)).foregroundStyle(Theme.dim)
+             }
+         }
+@@ -1268,7 +1278,7 @@
+     }
+ 
+     @ViewBuilder private func subHeader(_ title: LocalizedStringKey) -> some View {
+-        if !searching {
++        if !searching && !ForgeAccess.restricted {
+             Text(title)
+                 .font(Theme.body(11, .semibold))
+                 .foregroundStyle(gameAccent)
+@@ -1385,7 +1395,7 @@
+             key: "shader_prefetch", fallback: "auto", [("auto", "Auto"), ("1", "Activé"), ("0", "Coupé")])
+         row("Pré-compilation au lancement", caption: "Part des pipelines compilés avant la première image (écran de progression). « 5 % » ou « 8 % » évite le figeage écran noir sur les vidéos d'intro des gros jeux comme Ocarina of Time.",
+             key: "pso_head", fallback: "auto", [("auto", "Auto"), ("5", "5 %"), ("8", "8 %")])
+-        boundRow(
++        boundRow("pso_nowait",
+             "Compilation sans blocage",
+             caption: "Auto : l'app choisit pour ce jeu (elle attend les pipelines, sauf pour les très grosses listes de shaders). 16 / 33 / 50 ms : l'image continue sans figer pendant qu'un pipeline compile, avec ce budget par image ; un dessin peut manquer le temps de la compilation.",
+             options: [("off", "Non"), ("auto", "Auto"), ("16", "16 ms"), ("33", "33 ms"), ("50", "50 ms")],
+@@ -1399,7 +1409,7 @@
+         subHeader("Cadence & Latence")
+         row("Rattrapage de cadence (Payback)", caption: "Coupé : après une frame lente, le jeu n'accélère pas brutalement pour rattraper le retard (supprime les micro-saccades à 30 images/s sur Ocarina of Time).",
+             key: "fps_payback", fallback: "on", [("on", "Activé"), ("off", "Coupé")])
+-        boundRow(
++        boundRow("low_latency",
+             "Présentation & latence",
+             caption: "Fluide (3×) lisse les mouvements (+1 frame de latence). Basse / Min 1f réduit le délai commandes → écran (~16 ms à 60 i/s) ; Min 1f est la basse latence à 2 images.",
+             options: [("auto", "Auto"), ("smooth", "Fluide (3×)"), ("low", "Basse"), ("min", "Min 1f")],
+@@ -1416,7 +1426,7 @@
+     @ViewBuilder private var experimentalRows: some View {
+         let currentPreset = GameSettingsFile.value(id, "DM_PRESET") ?? GameSettingsFile.defaultPreset(for: id)
+         let cols = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+-        if !searching {
++        if !searching && !ForgeAccess.restricted {
+         Label("Options expérimentales ou à gain non mesuré : peuvent provoquer des artefacts, ralentir le jeu ou augmenter la chauffe.",
+               systemImage: "exclamationmark.triangle.fill")
+             .font(Theme.body(11, .medium))
+@@ -1463,7 +1473,7 @@
+             key: "pso_mtl4", fallback: "auto", [("auto", "Auto"), ("bases", "Bases"), ("full", "Complet"), ("off", "Non")])
+         row("Mémoire GPU économisée (expérimental)", caption: "Garde certaines cibles de rendu hors de la mémoire. Peut abîmer l'image : à n'essayer qu'en cas de manque de mémoire.",
+             key: "memless", fallback: "0", [("0", "Non"), ("1", "Oui")])
+-        boundRow(
++        boundRow("coolboost",
+             "CoolBoost & cœurs éco",
+             caption: "Réduit l'attente active des threads. « Cœurs éco » (DM_QOS_MAP) peut ralentir le jeu à chaud (mesuré : 0,58× à l'état thermique sérieux).",
+             options: [("off", "Non"), ("balanced", "Équilibré"), ("max", "Max Éco"), ("qos", "Cœurs éco")],
+@@ -1535,7 +1545,7 @@
+             key: "no_bc_astc", fallback: "auto", [("auto", "Auto"), ("all", "Tout"), ("bc1", "BC1"), ("0", "Non")])
+         row("Purge mémoire avant lancement", caption: "Libère la RAM physique avant de charger un gros jeu (garde 1,2 Go de marge) pour réduire les arrêts iOS Jetsam.",
+             key: "mem_purge_mb", fallback: "0", [("0", "Non"), ("2048", "2 Go"), ("4096", "4 Go")])
+-        if !feats.hasRuntimeFile, !searching {
++        if !feats.hasRuntimeFile, !searching, !ForgeAccess.restricted {
+             Text("Lancez le jeu une fois pour détecter automatiquement ses effets GPU compatibles (bloom, cubemaps, ombres, tessellation…).")
+                 .font(Theme.body(11))
+                 .foregroundStyle(Theme.muted)
+--- a/ios-app/HyperCore/System/ExportedGame.swift
++++ b/ios-app/HyperCore/System/ExportedGame.swift
+@@ -187,6 +187,8 @@
+             }
+             if copied > 0 { say("\(copied) petit(s) fichier(s) dans Documents (profil, tampon, dossier du jeu)") }
+         }
++        do { try ForgeAccess.restore(tid, fresh: fresh) }
++        catch { say("Не удалось восстановить настройки IPA: " + error.localizedDescription); return said }
+         guard fresh else { return said }
+ 
+         var ok = true
+--- a/ios-app/HyperCore/Player/PlayerHome.swift
++++ b/ios-app/HyperCore/Player/PlayerHome.swift
+@@ -191,13 +191,17 @@
+ 
+                         HStack(spacing: 10) {
+                             glassTile("Sauvegardes", symbol: "clock.arrow.circlepath", line: Text(copiesLine), id: "player-saves") { panel = .saves }
+-                            glassTile("Réglages", symbol: "slider.horizontal.3", line: Text(settingsLine), id: "player-settings") { panel = .settings }
++                            if ForgeAccess.hasSettings {
++                                glassTile("Réglages", symbol: "slider.horizontal.3", line: Text(settingsLine), id: "player-settings") { panel = .settings }
++                            }
+                             glassTile("Diagnostic", symbol: "waveform.path.ecg", line: Text("Moteur & espace"), id: "player-diagnostics") { panel = .diagnostics }
+                         }
+                         HStack(spacing: 10) {
+                             glassTile("Mods et cheats", symbol: "puzzlepiece.extension", line: Text(modsLine), id: "player-mods") { panel = .mods }
+                             glassTile("NAS", symbol: "externaldrive.connected.to.line.below", line: Text(nasLine), id: "player-nas") { panel = .nas }
+-                            glassTile("Langue", symbol: "globe", line: Text(languageLine), id: "player-language") { panel = .language }
++                            if ForgeAccess.allows("ui_language") {
++                                glassTile("Langue", symbol: "globe", line: Text(languageLine), id: "player-language") { panel = .language }
++                            }
+                         }
+ 
+                         if hasGuide {
+@@ -478,7 +482,7 @@
+         } else {
+             PlayerGamepadHelper.shared.attach(
+                 onA: { if !isPlaying, panel == nil, !otherModalOpen, canPlay, let g = game { play(g) } },
+-                onX: { if !isPlaying, !chain.running, panel == nil, !otherModalOpen { panel = .settings } },
++                onX: { if ForgeAccess.hasSettings, !isPlaying, !chain.running, panel == nil, !otherModalOpen { panel = .settings } },
+                 onY: { if !isPlaying, !chain.running, panel == nil, !otherModalOpen { panel = .saves } },
+                 onB: {
+                     guard !isPlaying, !chain.running, !otherModalOpen else { return }
+--- a/ios-app/HyperCore/Player/PlayerSheets.swift
++++ b/ios-app/HyperCore/Player/PlayerSheets.swift
+@@ -113,10 +113,10 @@
+                     GameSettingsCard(id: id, refresh: $tick)
+                 }
+                 // the app's own language (the game's is a row of the card above): the same row as iBuilderNX's Réglages
+-                GroupCard { AppLanguageRow() }
++                if ForgeAccess.allows("ui_language") { GroupCard { AppLanguageRow() } }
+                 // the same switch as iBuilderNX's Réglages › Expérimental (`shader_gl_capture`, read by the chain at the boot: crate::glcapture); the export carries
+                 // the app's choice (manifest `gl_capture`, set at the first launch by `ExportedGame.installIfNeeded`)
+-                GroupCard {
++                if ForgeAccess.allows("shader_gl_capture") { GroupCard {
+                     Toggle(isOn: $glCapture) {
+                         VStack(alignment: .leading, spacing: 2) {
+                             Text("Shaders OpenGL gardés d'une session à l'autre (expérimental)").font(Theme.body(14, .medium)).foregroundStyle(Theme.text)
+@@ -127,7 +127,7 @@
+                     .toggleStyle(SwitchToggleStyle(tint: palette.bright))
+                     .onChange(of: glCapture) { _, on in AppSettings.set(ExportedGame.glCaptureKey, bool: on) }
+                     .accessibilityIdentifier("player-gl-capture")
+-                }
++                } }
+             }
+             .padding(Theme.inset)
+         }
+@@ -155,7 +155,7 @@
+                     Spacer()
+                     Button("Fermer") { dismiss() }.foregroundStyle(palette.bright)
+                 }
+-                GroupCard { AppLanguageRow() }
++                if ForgeAccess.allows("ui_language") { GroupCard { AppLanguageRow() } }
+             }
+             .padding(Theme.inset)
+         }
