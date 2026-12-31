@@ -16,13 +16,24 @@ struct ForgeFindGames: View {
     @State private var issue: String?
     @State private var busy = false
     @State private var importing = false
-    @State private var allResources = false
+    @State private var resources: ForgePort.ResourceScope = .tree
     @State private var revision = UUID()
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
+                    Button { revision = UUID() } label: {
+                        Label("Обновить список", systemImage: "arrow.clockwise")
+                    }.disabled(busy)
+                    if folder != Engine.gamesDir {
+                        Button("Вернуться в games") {
+                            folder = Engine.gamesDir
+                            resources = .tree
+                            query = ""
+                            revision = UUID()
+                        }.disabled(busy)
+                    }
                     Button { picking = true } label: {
                         Label("Выбрать папку", systemImage: "folder.badge.magnifyingglass")
                     }
@@ -44,11 +55,21 @@ struct ForgeFindGames: View {
                 }
                 if !paths.isEmpty || !matches.isEmpty {
                     Section {
-                        Toggle("Все соседние файлы NRO", isOn: $allResources)
+                        Picker("Ресурсы NRO", selection: $resources) {
+                            ForEach(ForgePort.ResourceScope.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
                     } footer: {
-                        Text(allResources
-                             ? "Включай только в отдельной папке игры. В пакет попадут и посторонние файлы из неё."
-                             : "Для NRO автоматически добавятся типовые ресурсы и папка с именем игры. Выбранный образ из другой папки скопируется в games.")
+                        switch resources {
+                        case .tree:
+                            Text("Включает файлы из всех веток папки «" + folder.lastPathComponent + "». Если здесь лежат посторонние файлы, выбери «Рядом с NRO».")
+                        case .nearby:
+                            Text("Только файлы из папки самого NRO и её подпапок.")
+                        case .matched:
+                            Text("Только типовые ресурсы рядом с NRO и папка с именем игры.")
+                        }
+                        Text("Образы внутри games остаются на месте. Внешний образ копируется в games.")
                     }
                     if !matches.isEmpty { rows("Совпадения с ярлыком", matches) }
                     rows((matches.isEmpty ? "Найдено · " : "Другие файлы · ") + String(paths.count), paths)
@@ -68,7 +89,7 @@ struct ForgeFindGames: View {
             switch result {
             case .success(let selected):
                 folder = selected
-                allResources = false
+                resources = selected.standardizedFileURL.path == Engine.gamesDir.standardizedFileURL.path ? .tree : .matched
                 query = ""
                 revision = UUID()
             case .failure(let error): issue = error.localizedDescription
@@ -99,7 +120,7 @@ struct ForgeFindGames: View {
         hint = nil
         let root = folder, target = Engine.gamesDir, docs = Engine.documents
         let id = titleID?.uppercased()
-        let work = Task.detached(priority: .userInitiated) { () throws -> ([String], String?) in
+        let work = Task.detached(priority: .userInitiated) { () throws -> ([String], String?, [URL]) in
             var suggested: String?
             if let id, id.count == 16, id.allSatisfy({ $0.isHexDigit }) {
                 let url = docs.appendingPathComponent(".nxforge-\(id).nro-path")
@@ -111,12 +132,17 @@ struct ForgeFindGames: View {
             if root == target { try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true) }
             let found = try ForgePort.discover(root, target: target)
             return (found.ports.map { $0.path.joined(separator: "/") }.sorted() +
-                    (found.mains + found.images).map { $0.path.joined(separator: "/") }.sorted(), suggested ?? found.hint)
+                    (found.mains + found.images).map { $0.path.joined(separator: "/") }.sorted(),
+                    suggested ?? found.hint, found.nestedImages)
         }
         do {
             let result = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
             guard !Task.isCancelled else { return }
             hint = result.1
+            if root.standardizedFileURL.path == target.standardizedFileURL.path {
+                library.forgeNestedImages = result.2
+                library.refresh()
+            }
             matches = ForgePort.matches(result.0, hint: hint)
             let preferred = Set(matches)
             paths = result.0.filter { !preferred.contains($0) }
@@ -132,18 +158,24 @@ struct ForgeFindGames: View {
         busy = true
         importing = true
         issue = nil
-        let root = folder, target = Engine.gamesDir, includeAll = allResources
+        let root = folder, target = Engine.gamesDir, mode = resources
         Task { @MainActor in
             defer { busy = false; importing = false }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try ForgePort.prepare(root, target: target, selected: path, search: true, allResources: includeAll)
+                    try ForgePort.prepare(root, target: target, selected: path, search: true, resources: mode)
                 }.value
                 guard let result else { throw ForgePort.Problem("Файл больше не доступен. Повтори поиск.") }
+                let nested = result.archive.deletingLastPathComponent().standardizedFileURL.path != target.standardizedFileURL.path
+                if nested && ForgePort.isInsideGames(result.archive, target: target) &&
+                    !library.forgeNestedImages.contains(where: { $0.path == result.archive.path }) {
+                    library.forgeNestedImages.append(result.archive)
+                }
                 library.registerPicked(result.archive)
                 GamesFolder.shared.scan()
                 library.refresh()
-                shelf.notice = "Добавлено · " + path + "\n" + result.summary
+                shelf.notice = nested ? "Открыто из games без копирования · " + path
+                    : "Добавлено · " + path + "\n" + result.summary
                 dismiss()
             } catch {
                 issue = error.localizedDescription

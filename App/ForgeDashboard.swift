@@ -28,6 +28,9 @@ struct ForgeDashboard: View {
     }
     @State private var searchRequest: SearchRequest?
     @State private var pendingSearch: String?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var portCount = 0
+    @State private var scanIssue: String?
     @State private var loadingKeys = false
     @State private var keyFeedback: String?
     @State private var destination: ClassicTarget?
@@ -75,6 +78,10 @@ struct ForgeDashboard: View {
         }
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
+        .task(id: scenePhase == .active && !chain.running) {
+            guard scenePhase == .active && !chain.running else { return }
+            await scanGamesFolder()
+        }
         .sheet(item: $exportGame, onDismiss: {
             if let id = pendingSearch {
                 pendingSearch = nil
@@ -103,6 +110,26 @@ struct ForgeDashboard: View {
         } message: { item in Text(item.name) }
     }
 
+    @MainActor private func scanGamesFolder() async {
+        let root = Engine.gamesDir
+        let task = Task.detached(priority: .utility) { () throws -> (Int, [URL]) in
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let found = try ForgePort.discover(root, target: root)
+            return (found.ports.count + found.mains.count, found.nestedImages)
+        }
+        do {
+            let (count, images) = try await withTaskCancellationHandler(
+                operation: { try await task.value }, onCancel: { task.cancel() })
+            guard !Task.isCancelled else { return }
+            scanIssue = nil
+            portCount = count
+            library.forgeNestedImages = images
+            library.refresh()
+        } catch {
+            if !Task.isCancelled { scanIssue = "Не удалось прочитать games. " + error.localizedDescription }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             ReactorMark()
@@ -129,10 +156,12 @@ struct ForgeDashboard: View {
             }.buttonStyle(.glassProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
                 .disabled(loadingKeys || chain.running || IPAExport.isExporting)
                 .accessibilityIdentifier("forge-import")
-            Text("Выбери образ, обычный или сжатый NRO. Если ресурсы лежат рядом с игрой, выбери всю папку. Если игр несколько, появится список.")
+            Text("Поиск в games и всех вложенных папках выполняется автоматически. Образы можно собирать на месте. Для порта выбери NRO из списка.")
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let scanIssue { Text(scanIssue).font(.footnote).foregroundStyle(.orange) }
             Button { searchRequest = SearchRequest(titleID: nil) } label: {
-                Label("Найти игры и ресурсы", systemImage: "folder.badge.magnifyingglass")
+                Label(portCount > 0 ? "Порты в games · " + String(portCount) : "Найти игры и ресурсы",
+                      systemImage: "folder.badge.magnifyingglass")
                     .frame(maxWidth: .infinity, minHeight: 32)
             }.buttonStyle(.bordered)
                 .disabled(loadingKeys || chain.running || IPAExport.isExporting)
@@ -365,7 +394,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.15.0") {
+                Section("NXForgeGG 0.15.1") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

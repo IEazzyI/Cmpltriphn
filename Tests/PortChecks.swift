@@ -84,7 +84,7 @@ import CryptoKit
         precondition(ForgePort.matches(["One/main.nro", "Two/main.nro"], hint: "switch/main.nro").count == 2)
         let narrow = try ForgePort.prepare(sd, target: out, selected: game, search: true)
         precondition(narrow?.resourceCount == 3 && narrow?.resourceBytes == Int64(d.count + 2 * payload.count))
-        let broad = try ForgePort.prepare(sd, target: out, selected: game, search: true, allResources: true)
+        let broad = try ForgePort.prepare(sd, target: out, selected: game, search: true, resources: .nearby)
         precondition(broad?.resourceCount == 4)
         let image = try ForgePort.prepare(sd, target: out, selected: "switch/Port/Test.NSP", search: true)
         let imageBytes = try Data(contentsOf: image!.archive)
@@ -95,10 +95,12 @@ import CryptoKit
         } catch is ForgePort.Problem {}
         let appCache = out.appendingPathComponent("05F015707B4D8000")
         try fm.createDirectory(at: appCache, withIntermediateDirectories: true)
+        try payload.write(to: appCache.appendingPathComponent("settings.tsv"))
         try d.write(to: appCache.appendingPathComponent("cache.nro"))
         let local = try ForgePort.discover(out, target: out)
         precondition(!local.paths.contains(where: { $0.contains("cache.nro") }))
         print("NRO discovery, resources and forwarder matching passed")
+        try nestedGames(tmp, d, payload)
         let second = input.appendingPathComponent("Second.NRO")
         try d.write(to: second)
         let nested = input.appendingPathComponent("Nested")
@@ -142,5 +144,80 @@ import CryptoKit
         let other = try ForgePort.prepare(input.appendingPathComponent("resource.bin"),target:out)
         precondition(other == nil)
         print("Port import checks passed")
+    }
+
+    static func nestedGames(_ tmp: URL, _ exe: Data, _ data: Data) throws {
+        let fm = FileManager.default
+        let root = tmp.appendingPathComponent("Documents/games", isDirectory: true)
+        func put(_ path: String, _ bytes: Data) throws {
+            let dest = root.appendingPathComponent(path)
+            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: dest)
+        }
+        let game = "switch/Pack/bin/arm64/port.nro"
+        let image = "collections/2026/game/base.nsp"
+        let deep = String(repeating: "d/", count: 68)
+        try put(game, exe)
+        try put(image, data)
+        try put("collections/2027/game/base.nsp", data)
+        try put("switch/Pack/bin/arm64/data/a.bin", data)
+        try put("switch/Pack/extra/config.txt", data)
+        try put("content/levels/large/a.bin", data)
+        try put("root.cfg", data)
+        try put(deep + "x.bin", data)
+        try put("switch/Pack/romfs/models/p.dat", data)
+        try put("Other/app.nro", exe)
+        try put("Other/omit.dat", data)
+        try put("0100123456789000/loose/other.nro", exe)
+        try put("0100ABCDABCD0000/settings.tsv", data)
+        try put("0100ABCDABCD0000/cache/skip.nro", exe)
+        try put("secrets/prod.keys", data)
+        let found = try ForgePort.discover(root, target: root)
+        precondition(found.ports.count == 3 && found.nestedImages.count == 2)
+        let kept = try ForgePort.prepare(root, target: root, selected: image, search: true)
+        precondition(kept?.archive.path == root.appendingPathComponent(image).path)
+        precondition(!fm.fileExists(atPath: root.appendingPathComponent("base.nsp").path))
+        let receipt = try ForgePort.prepare(root, target: root, selected: game, search: true)!
+        precondition(receipt.resourceCount == 6 && receipt.resourceBytes == Int64(6 * data.count))
+        let paths = try resourcePaths(receipt.archive)
+        precondition(paths == Set(["switch/Pack/bin/arm64/data/a.bin", "switch/Pack/extra/config.txt",
+                                   "content/levels/large/a.bin", "root.cfg", deep + "x.bin", "models/p.dat"]))
+        let again = try ForgePort.prepare(root, target: root, selected: game, search: true)
+        precondition(again == receipt)
+        let direct = try ForgePort.prepare(root.appendingPathComponent(game), target: root)
+        precondition(direct == receipt)
+        let nearby = try ForgePort.prepare(root, target: root, selected: game, search: true, resources: .nearby)
+        precondition(nearby?.resourceCount == 1)
+        let original = try Data(contentsOf: root.appendingPathComponent(game))
+        precondition(original == exe)
+        print("Recursive games folder, relative paths and in-place images passed")
+    }
+
+    // Walk the actual NUP directory records so flattening cannot pass by count alone.
+    static func resourcePaths(_ archive: URL) throws -> Set<String> {
+        let bytes = try Data(contentsOf: archive)
+        func word(_ offset: Int) -> Int {
+            (0..<4).reduce(0) { $0 | Int(bytes[128 + offset + $1]) << (8 * $1) }
+        }
+        let dirs = word(8), fileBase = 112 + dirs * 24
+        let slots = fileBase + word(16) * 80
+        func name(_ record: Int) -> String {
+            let start = 128 + word(24) + word(record)
+            return String(decoding: bytes[start..<(start + word(record + 4))], as: UTF8.self)
+        }
+        var paths = Set<String>()
+        var pending = [(2, "")]
+        while let (idx, prefix) = pending.popLast() {
+            let record = 112 + idx * 24
+            for i in 0..<word(record + 12) {
+                let item = word(slots + (word(record + 8) + i) * 4)
+                if item < dirs {
+                    pending.append((item, prefix + name(112 + item * 24) + "/"))
+                } else {
+                    paths.insert(prefix + name(fileBase + (item - dirs) * 80))
+                }
+            }
+        }
+        return paths
     }
 }

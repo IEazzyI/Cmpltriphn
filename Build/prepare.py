@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 
 
 def replace_once(path, old, new):
@@ -217,6 +217,19 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
     for key, old, new in (("library","Bibliothèque","Игры"),("settings","Réglages","Настройки"),("build","Build","Сборка")):
         replace_once(root, f'case .{key}: "{old}"', f'case .{key}: "{new}"')
     picker = app/"System/PickerPresenter.swift"
+    store = app/"Engine/LibraryStore.swift"
+    replace_once(store, "    func refresh() {", """    var forgeNestedImages: [URL] = []
+
+    func refresh() {
+        let nested = forgeNestedImages""")
+    replace_once(store, "let scannedImports = Self.scanImportsOffMain()",
+                 "let scannedImports = Self.scanImportsOffMain(nested: nested)")
+    replace_once(store, "nonisolated static func scanImportsOffMain() -> [ImportEntry] {",
+                 "nonisolated static func scanImportsOffMain(nested: [URL] = []) -> [ImportEntry] {")
+    replace_once(store, "        var files: [URL] = []", """        var files = nested.filter { file in
+            ForgePort.isInsideGames(file, target: Engine.gamesDir) &&
+                (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }""")
     replace_once(picker, "                guard let adopted = TemporaryImportCleanup.adopt(url)", """                let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
                 if folder || ForgePort.isPort(url) {
                     handler?(url)
