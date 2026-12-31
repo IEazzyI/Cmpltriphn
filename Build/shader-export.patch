@@ -1,0 +1,70 @@
+--- a/crates/ibuilder-export/src/lib.rs
++++ b/crates/ibuilder-export/src/lib.rs
+@@ -675,6 +675,8 @@
+     out.to_xml()
+ }
+ 
++mod shader_export;
++
+ fn is_valid_title_id(tid: &str) -> bool {
+     tid.len() == 16 && tid.bytes().all(|b| b.is_ascii_hexdigit())
+ }
+@@ -1094,15 +1096,21 @@
+ 
+     // -- the shader library
+     let mut shader_rows: Option<usize> = None;
+-    let pack_rel;
+-    if req.include_shaders {
+-        let pack = need(
+-            req.shader_pack.to_path_buf(),
+-            "la bibliothèque de shaders du jeu",
+-        )?;
+-        pack_rel = pack_relative(&pack, docs)?;
++    let pack_rel = pack_relative(req.shader_pack, docs)?;
++    let marker = if req.include_shaders {
++        shader_export::inspect(docs, tid, req.shader_pack)?
++    } else {
++        None
++    };
++    let no_static_shaders = marker.is_some();
++    if let Some(bytes) = marker {
++        sizes.game += bytes.len() as u64;
++        add_bytes(&mut entries, format!("{g}documents/{pack_rel}.none"), bytes);
++        warnings.push("Сборка нашла 0 готовых шейдеров. IPA можно сохранить, но игра может показать чёрный экран. Перед экспортом проверь её через «Играть».".into());
++    } else if req.include_shaders {
++        let pack = req.shader_pack;
+         let mut pack_files = 0usize;
+-        for (rel, path, md) in walk(&pack)? {
++        for (rel, path, md) in walk(pack)? {
+             sizes.shaders += md.len();
+             if is_shader_table(&rel, &md) {
+                 sizes.shader_tables += md.len();
+@@ -1117,16 +1125,12 @@
+             });
+         }
+         if pack_files == 0 {
+-            return Err(Error::Missing(format!(
+-                "la bibliothèque de shaders {} est vide : construisez le jeu",
+-                pack.display()
+-            )));
++            return Err(Error::Missing("Папка шейдеров пуста. Пересобери игру перед экспортом.".into()));
+         }
+     } else {
+         // « sans les shaders »: the library stays out, its small tables and the stamps go beside the manifest. A library that is not there is not an error
+         // here: nothing is promised.
+         let pack = req.shader_pack;
+-        pack_rel = pack_relative(pack, docs)?;
+         if pack.is_dir() {
+             for (rel, path, md) in walk(pack)? {
+                 if !is_shader_table(&rel, &md) {
+@@ -1317,7 +1321,9 @@
+     kv("framework_id", &text_kv(&stamp, "framework_id"));
+     kv("game", &text_kv(&stamp, "game"));
+     kv("shader_pack", &pack_rel);
+-    if req.include_shaders {
++    if no_static_shaders {
++        kv("shaders", "none");
++    } else if req.include_shaders {
+         kv("shaders", "present");
+     } else {
+         // the player reads these rows to tell the person what is missing and how much (`ExportedGame.shadersAbsent`)

@@ -1,0 +1,106 @@
+--- a/ios-app/HyperCore/System/ExportedGame.swift
++++ b/ios-app/HyperCore/System/ExportedGame.swift
+@@ -227,7 +227,15 @@
+         }
+ 
+         // 3. the shader library, where the boot looks for it
+-        if m["shaders"] == "absent" {
++        if m["shaders"] == "none" {
++            // The validated zero-result marker travels with the small files.
++            guard let rel = m["shader_pack"], !rel.contains(".."),
++                  fm.fileExists(atPath: docs.appendingPathComponent(rel + ".none").path) else {
++                say("Не удалось восстановить результат проверки шейдеров.")
++                return said
++            }
++            say("При сборке не найдено готовых шейдеров.")
++        } else if m["shaders"] == "absent" {
+             // « sans les shaders »: no library to clone, and the one a former export left in Documents is NOT removed (the same game, the same chain: it still serves).
+             // The game's small tables go where the pipeline looks for them when it tops a pack up (`Documents/profile-derived/<id>`), overwrite on fresh export.
+             let tables = root.appendingPathComponent("shader-tables", isDirectory: true)
+@@ -244,6 +252,8 @@
+         } else if let rel = m["shader_pack"], !rel.contains("..") {
+             if !replace(root.appendingPathComponent("pack"), with: docs.appendingPathComponent(rel), what: "bibliothèque de shaders", say: say) {
+                 ok = false
++            } else {
++                try? fm.removeItem(at: docs.appendingPathComponent(rel + ".none"))
+             }
+         }
+ 
+--- a/ios-app/HyperCore/Library/ExportSheet.swift
++++ b/ios-app/HyperCore/Library/ExportSheet.swift
+@@ -405,32 +405,36 @@
+ 
+             Divider().overlay(Theme.line)
+ 
+-            Toggle(isOn: $withoutShaders) {
+-                VStack(alignment: .leading, spacing: 2) {
+-                    HStack(spacing: 6) {
+-                        Text("Sans les shaders")
+-                            .font(Theme.body(14, .medium))
+-                            .foregroundStyle(Theme.text)
+-                        InfoHintButton(
+-                            title: "Exporter sans les shaders",
+-                            message: "Exclut la bibliothèque de shaders précompilés de l'IPA pour passer sous la limite des 4 Go. Le pack « \(game.id.uppercased()).shaders.tar » est écrit à côté de l'IPA, dans Fichiers › iBuilderNX › Exports › \(ExportedGame.companionFolderName(name: game.name, titleId: game.id)) : importe-le dans l'app exportée avant de jouer."
+-                        )
+-                        if plan.shadersSaved > 0 {
+-                            badge("−\(byteText(plan.shadersSaved))", tint: Theme.ok)
++            if plan.shaders == 0 {
++                note(Text("Готовых шейдеров нет. Отдельный файл .shaders.tar не создаётся."), Theme.warn)
++            } else {
++                Toggle(isOn: $withoutShaders) {
++                    VStack(alignment: .leading, spacing: 2) {
++                        HStack(spacing: 6) {
++                            Text("Sans les shaders")
++                                .font(Theme.body(14, .medium))
++                                .foregroundStyle(Theme.text)
++                            InfoHintButton(
++                                title: "Exporter sans les shaders",
++                                message: "Exclut la bibliothèque de shaders précompilés de l'IPA pour passer sous la limite des 4 Go. Le pack « \(game.id.uppercased()).shaders.tar » est écrit à côté de l'IPA, dans Fichiers › iBuilderNX › Exports › \(ExportedGame.companionFolderName(name: game.name, titleId: game.id)) : importe-le dans l'app exportée avant de jouer."
++                            )
++                            if plan.shadersSaved > 0 {
++                                badge("−\(byteText(plan.shadersSaved))", tint: Theme.ok)
++                            }
+                         }
++                        Text(withoutShaders
++                             ? "IPA allégé (\(byteText(without)) au lieu de \(byteText(with))) : le pack .shaders.tar est écrit dans Exports/\(ExportedGame.companionFolderName(name: game.name, titleId: game.id))/, à importer dans l'app exportée."
++                             : "Shaders inclus (\(byteText(plan.shadersSaved))) : le jeu se lance immédiatement.")
++                            .font(Theme.body(11))
++                            .foregroundStyle(Theme.dim)
++                            .fixedSize(horizontal: false, vertical: true)
+                     }
+-                    Text(withoutShaders
+-                         ? "IPA allégé (\(byteText(without)) au lieu de \(byteText(with))) : le pack .shaders.tar est écrit dans Exports/\(ExportedGame.companionFolderName(name: game.name, titleId: game.id))/, à importer dans l'app exportée."
+-                         : "Shaders inclus (\(byteText(plan.shadersSaved))) : le jeu se lance immédiatement.")
+-                        .font(Theme.body(11))
+-                        .foregroundStyle(Theme.dim)
+-                        .fixedSize(horizontal: false, vertical: true)
+                 }
++                .toggleStyle(SwitchToggleStyle(tint: palette.bright))
++                .accessibilityIdentifier("export-no-shaders-toggle")
+             }
+-            .toggleStyle(SwitchToggleStyle(tint: palette.bright))
+-            .accessibilityIdentifier("export-no-shaders-toggle")
+ 
+-            if withoutShaders, !ShaderPackTransfer.hasInstalledPack(titleID: game.id, flags: game.flags) {
++            if plan.shaders > 0, withoutShaders, !ShaderPackTransfer.hasInstalledPack(titleID: game.id, flags: game.flags) {
+                 Text("Aucun pack de shaders à exporter pour ce jeu : construis ou prépare les shaders d'abord.")
+                     .font(Theme.body(11))
+                     .foregroundStyle(Theme.warn)
+@@ -707,7 +711,7 @@
+             game: game,
+             signing: signing,
+             embed: embed,
+-            withoutShaders: withoutShaders,
++            withoutShaders: withoutShaders && (export.plan?.shaders ?? 0) > 0,
+             withoutRomfs: (export.plan?.canOmitRomfs ?? false) && withoutRomfs,
+             entitlements: entitlements,
+             nasLink: nasSourceId.isEmpty ? nil : NASLink.make(sourceId: nasSourceId, withSecret: nasWithSecret)
+@@ -739,7 +743,7 @@
+         }
+         if let p = export.plan, !didDefaultShaders {
+             didDefaultShaders = true
+-            withoutShaders = p.totals(embedding: embed, withoutShaders: false, withoutRomfs: withoutRomfs).total > sideloadLimit
++            withoutShaders = p.shaders > 0 && p.totals(embedding: embed, withoutShaders: false, withoutRomfs: withoutRomfs).total > sideloadLimit
+         }
+     }
+ 

@@ -78,7 +78,7 @@ jobs:
           wait "$rust"
           cargo test --locked -p ibuilder-pipeline --lib nro::tests
           cargo test --locked -p ibuilder-ffi --lib port_decode::tests
-          cargo test --locked -p ibuilder-export --lib classic::tests
+          cargo test --locked -p ibuilder-export --lib -- classic::tests shader_export::tests
           cargo test --locked -p ibuilder-nup --lib -- lz4b::tests nup_dlc::tests
           mkdir -p build/lib/iphoneos
           cp target/aarch64-apple-ios/release/libibuilder_ffi.a build/lib/iphoneos/

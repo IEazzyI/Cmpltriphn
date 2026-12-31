@@ -177,6 +177,10 @@ struct ForgeDashboard: View {
                 Button { shelf.sheet = item } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                     .accessibilityLabel("Параметры игры")
             }
+            if item.kind.uppercased() == "NSP", item.size > 0, item.size < 1024 * 1024 {
+                Text("Маленький NSP может быть ярлыком. Если игра поставляется с отдельным NRO, выбери папку с NRO и ресурсами.")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
             if let id = item.game?.id ?? item.titleId, !id.isEmpty {
                 ForgePrebuild(id: id).disabled(busy)
             }
@@ -335,7 +339,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.14.0") {
+                Section("NXForgeGG 0.14.1") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

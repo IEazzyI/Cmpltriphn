@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.14.0"
+VERSION = "0.14.1"
 
 
 def replace_once(path, old, new):
@@ -95,6 +95,8 @@ def native(base):
 
     shutil.copyfile(ROOT/"Build/unsigned.rs",base/"crates/ibuilder-export/src/unsigned.rs")
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/unsigned.patch")], cwd=base,check=True)
+    shutil.copyfile(ROOT/"Build/shader_export.rs", base/"crates/ibuilder-export/src/shader_export.rs")
+    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/shader-export.patch")], cwd=base, check=True)
     # Keep games exported by a second installed compiler independent of NXForgeGG.
     replace_once(base/"crates/ibuilder-export/src/lib.rs",
                  'pub const BUNDLE_ID_PREFIX: &str = "dev.ibuildernx.game";',
@@ -171,7 +173,7 @@ def strings(loc):
 
 def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
-    for patch in ("buttons", "permissions"):
+    for patch in ("buttons", "permissions", "shader-player"):
         subprocess.run(["patch", "-p1", "-i", str(ROOT/f"Build/{patch}.patch")], cwd=base, check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
