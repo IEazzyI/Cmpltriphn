@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.15.1"
+VERSION = "0.15.2"
 
 
 def replace_once(path, old, new):
@@ -218,6 +218,19 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
         replace_once(root, f'case .{key}: "{old}"', f'case .{key}: "{new}"')
     picker = app/"System/PickerPresenter.swift"
     store = app/"Engine/LibraryStore.swift"
+    replace_once(store, """            // A built game is `<TitleID>/` (16 hex digits).  A folder that carries a name.txt or a
+            // game.tsv is a game whatever its id length — the slot games an IPA embeds keep the id
+            // they were built under, and a hand-copied folder has to stay visible.
+            let hasIdentity = fm.fileExists(atPath: dir.appendingPathComponent("name.txt").path)
+                || fm.fileExists(atPath: dir.appendingPathComponent("game.tsv").path)
+            guard id.count >= 8 || hasIdentity else { return nil }""",
+                 """            guard ForgePort.isInstalledDirectory(dir, hasBuild:
+                BuildSlots.isActive(id) || BuildSlots.hasSlot(id)) else { return nil }""")
+    replace_once(store, "        try? fm.removeItem(at: URL(fileURLWithPath: entry.id))",
+                 """        let file = URL(fileURLWithPath: entry.id)
+        guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true else { return }
+        try? fm.removeItem(at: file)""")
     replace_once(store, "    func refresh() {", """    var forgeNestedImages: [URL] = []
 
     func refresh() {
@@ -245,7 +258,6 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
             } else {
                 library.registerPicked(url)
                 games.scan()
-                library.refresh()
             }""")
     replace_once(build, "    @State private var activeTab:", """    @State private var advanced = false
     @State private var portQueue: [URL] = []
@@ -270,13 +282,10 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
         let destination = Engine.gamesDir
         Task { @MainActor in
             do {
-                let prepared = try await Task.detached(priority: .userInitiated) {
-                    try ForgePort.prepare(url, target: destination, selected: selected)
-                }.value
+                let prepared = try await ForgePort.worker.prepare(url, target: destination, selected: selected)
                 library.registerPicked(prepared?.archive ?? url)
                 shelf.notice = prepared?.summary
                 games.scan()
-                library.refresh()
             } catch let request as ForgePort.Selection {
                 shelf.notice = nil
                 preparingPort = false

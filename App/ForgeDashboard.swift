@@ -112,9 +112,9 @@ struct ForgeDashboard: View {
 
     @MainActor private func scanGamesFolder() async {
         let root = Engine.gamesDir
-        let task = Task.detached(priority: .utility) { () throws -> (Int, [URL]) in
+        let task = Task.detached(priority: .utility) { () async throws -> (Int, [URL]) in
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let found = try ForgePort.discover(root, target: root)
+            let found = try await ForgePort.worker.discover(root, target: root)
             return (found.ports.count + found.mains.count, found.nestedImages)
         }
         do {
@@ -123,8 +123,10 @@ struct ForgeDashboard: View {
             guard !Task.isCancelled else { return }
             scanIssue = nil
             portCount = count
-            library.forgeNestedImages = images
-            library.refresh()
+            if library.forgeNestedImages != images {
+                library.forgeNestedImages = images
+                library.refresh()
+            }
         } catch {
             if !Task.isCancelled { scanIssue = "Не удалось прочитать games. " + error.localizedDescription }
         }
@@ -394,7 +396,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.15.1") {
+                Section("NXForgeGG 0.15.2") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

@@ -1,5 +1,7 @@
 import Foundation
 import CryptoKit
+import Darwin
+import os
 
 // A local, single-package NUP v1. Only the front end changes. No code runs during import.
 private extension Data {
@@ -17,6 +19,32 @@ private extension Data {
 }
 
 enum ForgePort {
+    // The dashboard, document picker and search sheet can all request work
+    // when Files hands focus back to the app. Run one traversal at a time.
+    actor Worker {
+        func discover(_ url: URL, target: URL) throws -> Index {
+            try Task.checkCancellation()
+            return try ForgePort.discover(url, target: target)
+        }
+
+        func prepare(_ url: URL, target: URL, selected: String? = nil,
+                     search: Bool = false, resources: ResourceScope? = nil) throws -> Receipt? {
+            try Task.checkCancellation()
+            return try ForgePort.prepare(url, target: target, selected: selected, search: search, resources: resources)
+        }
+    }
+    static let worker = Worker()
+    static let bufferSize = 256 * 1024
+
+    private static func checkMemory() throws {
+        try Task.checkCancellation()
+        #if os(iOS)
+        if os_proc_available_memory() < 128 * 1024 * 1024 {
+            throw Problem("Недостаточно свободной оперативной памяти. Импорт остановлен. Закрой игру или выбери меньшую папку с ресурсами.")
+        }
+        #endif
+    }
+
     struct Problem: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
@@ -30,7 +58,9 @@ enum ForgePort {
         init(_ url: URL) throws {
             let v = try url.resourceValues(forKeys: [.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
             guard v.isRegularFile == true, v.isSymbolicLink != true, let n = v.fileSize, n >= 0 else { throw bad }
-            self.url = url
+            var clean = url
+            clean.removeAllCachedResourceValues()
+            self.url = clean
             start = 0
             length = n
         }
@@ -52,20 +82,44 @@ enum ForgePort {
             guard let d = try f.read(upToCount: n), d.count == n else { throw bad }
             return d
         }
-        func transfer(_ out: FileHandle) throws -> Data {
-            let f = try url.map { try FileHandle(forReadingFrom: $0) }
-            defer { try? f?.close() }
-            try f?.seek(toOffset: UInt64(start))
+        // Reuse one buffer across the entire package. No autoreleased NSData
+        // for each chunk and no copy of a multi-GB resource in memory.
+        func transfer(_ out: FileHandle?, buffer: inout [UInt8]) throws -> Data {
+            guard let url else {
+                let data = try read(0, length)
+                try out?.write(contentsOf: data)
+                return Data(SHA256.hash(data: data))
+            }
+            let f = try FileHandle(forReadingFrom: url)
+            defer { try? f.close() }
             var hash = SHA256()
-            var left = length
-            while left > 0 {
-                try Task.checkCancellation()
-                let n = min(left, 1024*1024)
-                let block = try f?.read(upToCount: n) ?? read(length-left,n)
-                guard block.count == n else { throw bad }
-                hash.update(data: block)
-                try out.write(contentsOf: block)
-                left -= n
+            try buffer.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+                guard let base = raw.baseAddress, !raw.isEmpty else { throw bad }
+                var pos = 0
+                var nextCheck = 0
+                while pos < length {
+                    try Task.checkCancellation()
+                    if pos >= nextCheck {
+                        try checkMemory()
+                        nextCheck = pos + 16 * 1024 * 1024
+                    }
+                    let n = Darwin.pread(f.fileDescriptor, base, min(raw.count, length - pos), off_t(start + pos))
+                    if n < 0 && errno == EINTR { continue }
+                    guard n > 0 else { throw Problem("Не удалось дочитать файл " + url.lastPathComponent) }
+                    hash.update(bufferPointer: UnsafeRawBufferPointer(start: base, count: n))
+                    if let out {
+                        var sent = 0
+                        while sent < n {
+                            let written = Darwin.write(out.fileDescriptor, base.advanced(by: sent), n - sent)
+                            if written < 0 && errno == EINTR { continue }
+                            guard written > 0 else {
+                                throw Problem(errno == ENOSPC ? "Не хватает места для пакета NUP." : "Не удалось записать пакет NUP.")
+                            }
+                            sent += written
+                        }
+                    }
+                    pos += n
+                }
             }
             return Data(hash.finalize())
         }
@@ -185,6 +239,7 @@ enum ForgePort {
             return id
         }
         func write(_ target: URL, id: Int, title: String) throws -> URL {
+            try checkMemory()
             let fm = FileManager.default
             try fm.createDirectory(at:target,withIntermediateDirectories:true)
             let temp = target.appendingPathComponent(UUID().uuidString+".partial")
@@ -224,14 +279,17 @@ enum ForgePort {
                 toc.put(80,blob,8); toc.put(88,meta.count)
                 try out.write(contentsOf:meta)
             }
+            var buffer = [UInt8](repeating: 0, count: bufferSize)
             for (i,part) in objects.enumerated() {
-                let p = fileBase+i*80
-                if part.length > 0 {
-                    let offset = (Int(try out.offset())+15) & ~15
-                    try out.seek(toOffset:UInt64(offset))
-                    toc.put(p+8,part.length,8); toc.put(p+16,offset,8); toc.put(p+24,part.length,8)
+                try autoreleasepool {
+                    let p = fileBase+i*80
+                    if part.length > 0 {
+                        let offset = (Int(try out.offset())+15) & ~15
+                        try out.seek(toOffset:UInt64(offset))
+                        toc.put(p+8,part.length,8); toc.put(p+16,offset,8); toc.put(p+24,part.length,8)
+                    }
+                    toc.set(p+32,try part.transfer(out, buffer: &buffer))
                 }
-                toc.set(p+32,try part.transfer(out))
             }
             let digest = Data(SHA256.hash(data:toc))
             var header = Data(count:128)
@@ -370,15 +428,9 @@ enum ForgePort {
             try unpack(frame, codec: .frame, into: output, limit: imageSize - 4096)
         }
         guard image.length == imageSize else { throw bad }
-        var hash = SHA256()
-        var offset = 4096
-        while offset < imageSize {
-            try Task.checkCancellation()
-            let block = try image.read(offset, min(imageSize - offset, 1024 * 1024))
-            hash.update(data: block)
-            offset += block.count
-        }
-        guard Data(hash.finalize()) == expected else {
+        var buffer = [UInt8](repeating: 0, count: bufferSize)
+        let digest = try image.slice(4096, imageSize - 4096).transfer(nil, buffer: &buffer)
+        guard digest == expected else {
             throw Problem("Контрольная сумма распакованного NRO не совпадает.")
         }
         let assets = try source.slice(stored, source.length - stored)
@@ -409,7 +461,6 @@ enum ForgePort {
 
     struct Index {
         typealias Item = (path: [String], url: URL)
-        var files = [Item]()
         var mains = [Item]()
         var ports = [Item]()
         var images = [Item]()
@@ -433,68 +484,103 @@ enum ForgePort {
         return !base.isEmpty && path.starts(with: base)
     }
 
+    // Loose source folders share Documents/games with installed titles.
+    // Only installed titles may get a library card with a directory delete action.
+    static func isInstalledDirectory(_ dir: URL, hasBuild: @autoclosure () -> Bool = false) -> Bool {
+        let fm = FileManager.default
+        let name = dir.lastPathComponent
+        guard (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              !fm.fileExists(atPath: dir.appendingPathComponent("switch").path) else { return false }
+        if fm.fileExists(atPath: dir.appendingPathComponent("game.tsv").path) { return true }
+        guard name.utf8.count == 16, name.allSatisfy({ $0.isHexDigit }) else { return false }
+        return ["name.txt", "source.txt", "settings.tsv", "hyperflags.tsv", "rewrite-cache"].contains {
+            fm.fileExists(atPath: dir.appendingPathComponent($0).path)
+        } || hasBuild()
+    }
+
     static func discover(_ url: URL, target: URL) throws -> Index {
         let scope = url.startAccessingSecurityScopedResource()
         defer { if scope { url.stopAccessingSecurityScopedResource() } }
         return try index(url, target: target, search: true)
     }
 
-    private static func index(_ url: URL, target: URL, search: Bool) throws -> Index {
+    // Drain Foundation temporaries once per entry, even if a single folder
+    // contains tens of thousands of assets. Only the current path is materialized.
+    private static func walk(_ url: URL, target: URL, search: Bool,
+                             visit: ([String], URL, Bool) throws -> Void) throws {
+        try checkMemory()
         let fm = FileManager.default
-        var result = Index()
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .isRegularFileKey]
+        let targetPath = target.standardizedFileURL.path
+        let local = url.standardizedFileURL.path == targetPath
+        var failure: Error?
+        guard let it = fm.enumerator(at: url, includingPropertiesForKeys: Array(keys),
+                                     options: [], errorHandler: { _, error in
+            failure = error
+            return false
+        }) else { throw Problem("Не удалось прочитать папку игры.") }
         var visited = 0
-        var hints = Set<String>()
-        var pending: [(URL, [String])] = [(url, [])]
-        while let (root, path) = pending.popLast() {
-            try Task.checkCancellation()
-            let games = root.standardizedFileURL.path == target.standardizedFileURL.path
-            let children = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys))
-            for u in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        while true {
+            let more = try autoreleasepool { () throws -> Bool in
+                guard var u = it.nextObject() as? URL else { return false }
                 try Task.checkCancellation()
                 visited += 1
+                if visited % 256 == 0 { try checkMemory() }
                 guard visited <= 200000 else { throw Problem("Больше 200 000 файлов и папок. Уточни область поиска.") }
                 let info = try u.resourceValues(forKeys: keys)
                 let name = u.lastPathComponent
                 let lower = name.lowercased()
-                if info.isSymbolicLink == true { continue }
-                if info.isHidden == true || name.hasPrefix(".") {
-                    guard lower == ".nrr", info.isDirectory == true else { continue }
+                let hidden = (info.isHidden == true || name.hasPrefix(".")) && lower != ".nrr"
+                if info.isSymbolicLink == true || hidden {
+                    if info.isDirectory == true { it.skipDescendants() }
+                    return true
                 }
-                let next = path + [name]
                 if info.isDirectory == true {
-                    // A user folder can also be named after a title ID.
-                    if games && name.count == 16 && name.allSatisfy({ $0.isHexDigit }) &&
-                        ["name.txt", "game.tsv", "settings.tsv", "hyperflags.tsv", "rewrite-cache"].contains(where: {
-                            fm.fileExists(atPath: u.appendingPathComponent($0).path)
-                        }) { continue }
-                    if ["saves", "save", "save_device", "rewrite-cache", "snapshots"].contains(lower) { continue }
-                    if !search && u.standardizedFileURL.path == target.standardizedFileURL.path { continue }
-                    pending.append((u, next))
-                    continue
+                    let protected = ["saves", "save", "save_device", "rewrite-cache", "snapshots"].contains(lower)
+                    let gameFolder = (local && it.level == 1) || u.deletingLastPathComponent().standardizedFileURL.path == targetPath
+                    let internalTitle = gameFolder && isInstalledDirectory(u)
+                    if protected || internalTitle || (!search && u.standardizedFileURL.path == targetPath) {
+                        it.skipDescendants()
+                    }
+                    return true
                 }
                 let ext = u.pathExtension.lowercased()
                 guard info.isRegularFile == true, !excluded.contains(ext),
-                      !["prod.keys", "title.keys", "console.keys", "keys.txt"].contains(lower) else { continue }
-                let item: Index.Item = (next, u)
-                let internalFile = path.contains { ["romfs", "exefs", ".nrr"].contains($0.lowercased()) }
-                if lower == "nextnropath", let p = try? Part(u), p.length <= 4096,
-                   let bytes = try? p.read(0, p.length) {
-                    let value = String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !value.isEmpty { hints.insert(value) }
-                }
-                if !internalFile && archives.contains(ext) {
-                    if search { result.images.append(item) }
-                    continue
-                }
-                result.files.append(item)
-                if name == "main" && path.last?.lowercased() == "exefs" {
-                    result.mains.append(item)
-                } else if !internalFile && (suffix(u) != nil ||
-                            (["", "bin", "dat", "nro0", "elf"].contains(ext) && hasNROHeader(u))) {
-                    result.ports.append(item)
-                }
+                      !["prod.keys", "title.keys", "console.keys", "keys.txt"].contains(lower) else { return true }
+                let path = Array(u.pathComponents.suffix(it.level))
+                guard !path.isEmpty else { throw bad }
+                let internalFile = path.dropLast().contains { ["romfs", "exefs", ".nrr"].contains($0.lowercased()) }
+                let image = !internalFile && archives.contains(ext)
+                if image && !search { return true }
+                u.removeAllCachedResourceValues()
+                try visit(path, u, internalFile)
+                return true
+            }
+            if !more { break }
+        }
+        if let failure { throw failure }
+    }
+
+    private static func index(_ url: URL, target: URL, search: Bool) throws -> Index {
+        var result = Index()
+        var hints = Set<String>()
+        try walk(url, target: target, search: search) { path, u, internalFile in
+            let name = u.lastPathComponent
+            let ext = u.pathExtension.lowercased()
+            let item: Index.Item = (path, u)
+            if hints.count < 2, name.lowercased() == "nextnropath", let p = try? Part(u), p.length <= 4096,
+               let bytes = try? p.read(0, p.length) {
+                let value = String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty { hints.insert(value) }
+            }
+            if !internalFile && archives.contains(ext) {
+                result.images.append(item)
+            } else if name == "main" && path.dropLast().last?.lowercased() == "exefs" {
+                result.mains.append(item)
+            } else if !internalFile && (suffix(u) != nil ||
+                        (["", "bin", "dat", "nro0", "elf"].contains(ext) && hasNROHeader(u))) {
+                result.ports.append(item)
             }
         }
         if hints.count == 1 { result.hint = hints.first }
@@ -531,7 +617,7 @@ enum ForgePort {
             id = try loadPort(url, workspace: workspace, tree: &tree)
         } else {
             let found = try index(url, target: target, search: search)
-            let files = found.files, mains = found.mains, ports = found.ports
+            let mains = found.mains, ports = found.ports
             let candidates = found.candidates
             if candidates.isEmpty && selected == nil { return nil }
             let paths = found.paths
@@ -569,16 +655,17 @@ enum ForgePort {
                 let main = candidate
                 if paths.count > 1, main.0.count > 2 { name = main.0[main.0.count - 3] }
                 let root = Array(main.0.dropLast(2))
-                guard let npdm = files.first(where: { $0.0 == Array(main.0.dropLast())+["main.npdm"] }) else {
+                let npdm = main.url.deletingLastPathComponent().appendingPathComponent("main.npdm")
+                guard let part = try? Part(npdm) else {
                     throw Problem("В ExeFS отсутствует main.npdm.")
                 }
-                let part = try Part(npdm.1)
                 let h = try part.read(0,128)
                 guard h.prefix(4) == Data("META".utf8), try Part(main.1).read(0,4) == Data("NSO0".utf8) else { throw bad }
                 let aci = try part.read(h.number(112),24)
                 guard aci.prefix(4) == Data("ACI0".utf8) else { throw bad }
                 id = try aci.number(16,8)
-                for (path,u) in files where path.starts(with:root) {
+                try walk(url, target: target, search: false) { path, u, _ in
+                    guard path.starts(with: root) else { return }
                     let rel = Array(path.dropFirst(root.count))
                     switch rel.first?.lowercased() {
                     case "exefs": try tree.add(Array(rel.dropFirst()),Part(u),to:1)
@@ -604,7 +691,7 @@ enum ForgePort {
                     ?? exe.deletingPathExtension().lastPathComponent).lowercased()
                 // Preserve loose resources and embedded RomFS modules, exclude other
                 // entry points and subtrees belonging to nested games.
-                let entries = Set(ports.map { $0.1 })
+                let entries = Set(ports.map { $0.path })
                 let hasSiblingExeFS = mains.contains { $0.0.dropLast(2).elementsEqual(root) }
                 var otherRoots = Set<[String]>()
                 for (index, other) in candidates.prefix(mains.count + ports.count).enumerated() where index != choice {
@@ -613,11 +700,11 @@ enum ForgePort {
                         otherRoots.insert(dir)
                     }
                 }
-                for (path,u) in files where !entries.contains(u) && path.starts(with:root) {
-                    try Task.checkCancellation()
+                try walk(url, target: target, search: false) { path, u, _ in
+                    guard !entries.contains(path), path.starts(with: root) else { return }
                     if !otherRoots.isEmpty && (root.count..<path.count).contains(where: {
                         otherRoots.contains(Array(path.prefix($0)))
-                    }) { continue }
+                    }) { return }
                     var rel = Array(path.dropFirst(root.count))
                     if scope == .matched, let first = rel.first?.lowercased() {
                         let dirs = ["romfs", ".nrr", "assets", "data", "resources", "res", "gamedata", stem]
@@ -625,16 +712,16 @@ enum ForgePort {
                         let named = first.hasPrefix(stem + ".")
                         let known = ["data.bin", "data.dat", "resource.bin", "game.bin", "game.dat"]
                         if rel.count > 1 {
-                            if !dirs.contains(first) { continue }
+                            if !dirs.contains(first) { return }
                         } else if !named && !known.contains(first) && !loose.contains(u.pathExtension.lowercased()) {
-                            continue
+                            return
                         }
                     }
-                    if hasSiblingExeFS && rel.first?.lowercased() == "exefs" { continue }
+                    if hasSiblingExeFS && rel.first?.lowercased() == "exefs" { return }
                     if scope == .tree {
                         // Keep SD paths relative to games. A RomFS on the
                         // executable's ancestor chain is a mount, not a prefix.
-                        if ["nextnropath", "nextargv"].contains(u.lastPathComponent.lowercased()) { continue }
+                        if ["nextnropath", "nextargv"].contains(u.lastPathComponent.lowercased()) { return }
                         if let i = rel.dropLast().firstIndex(where: { $0.lowercased() == "romfs" }),
                            parent.starts(with: rel.prefix(i)) {
                             rel.removeFirst(i + 1)

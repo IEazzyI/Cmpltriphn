@@ -120,7 +120,7 @@ struct ForgeFindGames: View {
         hint = nil
         let root = folder, target = Engine.gamesDir, docs = Engine.documents
         let id = titleID?.uppercased()
-        let work = Task.detached(priority: .userInitiated) { () throws -> ([String], String?, [URL]) in
+        let work = Task.detached(priority: .userInitiated) { () async throws -> ([String], String?, [URL]) in
             var suggested: String?
             if let id, id.count == 16, id.allSatisfy({ $0.isHexDigit }) {
                 let url = docs.appendingPathComponent(".nxforge-\(id).nro-path")
@@ -130,7 +130,7 @@ struct ForgeFindGames: View {
                 }
             }
             if root == target { try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true) }
-            let found = try ForgePort.discover(root, target: target)
+            let found = try await ForgePort.worker.discover(root, target: target)
             return (found.ports.map { $0.path.joined(separator: "/") }.sorted() +
                     (found.mains + found.images).map { $0.path.joined(separator: "/") }.sorted(),
                     suggested ?? found.hint, found.nestedImages)
@@ -139,7 +139,7 @@ struct ForgeFindGames: View {
             let result = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
             guard !Task.isCancelled else { return }
             hint = result.1
-            if root.standardizedFileURL.path == target.standardizedFileURL.path {
+            if root.standardizedFileURL.path == target.standardizedFileURL.path && library.forgeNestedImages != result.2 {
                 library.forgeNestedImages = result.2
                 library.refresh()
             }
@@ -162,9 +162,7 @@ struct ForgeFindGames: View {
         Task { @MainActor in
             defer { busy = false; importing = false }
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try ForgePort.prepare(root, target: target, selected: path, search: true, resources: mode)
-                }.value
+                let result = try await ForgePort.worker.prepare(root, target: target, selected: path, search: true, resources: mode)
                 guard let result else { throw ForgePort.Problem("Файл больше не доступен. Повтори поиск.") }
                 let nested = result.archive.deletingLastPathComponent().standardizedFileURL.path != target.standardizedFileURL.path
                 if nested && ForgePort.isInsideGames(result.archive, target: target) &&
@@ -173,7 +171,6 @@ struct ForgeFindGames: View {
                 }
                 library.registerPicked(result.archive)
                 GamesFolder.shared.scan()
-                library.refresh()
                 shelf.notice = nested ? "Открыто из games без копирования · " + path
                     : "Добавлено · " + path + "\n" + result.summary
                 dismiss()

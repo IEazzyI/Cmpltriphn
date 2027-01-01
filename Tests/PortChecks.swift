@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 @main struct PortChecks {
     static func main() throws {
@@ -101,6 +102,7 @@ import CryptoKit
         precondition(!local.paths.contains(where: { $0.contains("cache.nro") }))
         print("NRO discovery, resources and forwarder matching passed")
         try nestedGames(tmp, d, payload)
+        try largeFolder(tmp, d, payload)
         let second = input.appendingPathComponent("Second.NRO")
         try d.write(to: second)
         let nested = input.appendingPathComponent("Nested")
@@ -144,6 +146,47 @@ import CryptoKit
         let other = try ForgePort.prepare(input.appendingPathComponent("resource.bin"),target:out)
         precondition(other == nil)
         print("Port import checks passed")
+    }
+
+    static func largeFolder(_ tmp: URL, _ exe: Data, _ data: Data) throws {
+        let fm = FileManager.default
+        let root = tmp.appendingPathComponent("stress/games", isDirectory: true)
+        let source = root.appendingPathComponent("Example Port", isDirectory: true)
+        let game = "Example Port/switch/Port/demo.nro"
+        let assets = source.appendingPathComponent("switch/Port/data", isDirectory: true)
+        try fm.createDirectory(at: assets, withIntermediateDirectories: true)
+        try data.write(to: source.appendingPathComponent("launcher.nsp"))
+        try exe.write(to: root.appendingPathComponent(game))
+        precondition(!ForgePort.isInstalledDirectory(source))
+        let installed = root.appendingPathComponent("0100123456789000", isDirectory: true)
+        try fm.createDirectory(at: installed, withIntermediateDirectories: true)
+        precondition(!ForgePort.isInstalledDirectory(installed))
+        try data.write(to: installed.appendingPathComponent("name.txt"))
+        precondition(ForgePort.isInstalledDirectory(installed))
+        let count = 2048
+        for i in 0..<count {
+            try autoreleasepool { try data.write(to: assets.appendingPathComponent(String(i) + ".bin")) }
+        }
+        let large = assets.appendingPathComponent("large.pak")
+        let size = 384 * 1024 * 1024
+        try data.write(to: large)
+        let handle = try FileHandle(forWritingTo: large)
+        try handle.truncate(atOffset: UInt64(size))
+        try handle.close()
+        func peak() -> Int64 {
+            var usage = rusage()
+            precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+            return Int64(usage.ru_maxrss)
+        }
+        let before = peak()
+        let list = try ForgePort.discover(root, target: root)
+        precondition(list.ports.count == 1 && list.paths.contains(game) && list.nestedImages.count == 1)
+        let result = try ForgePort.prepare(root, target: root, selected: game, search: true)!
+        let growth = peak() - before
+        precondition(result.resourceCount == count + 1 && result.resourceBytes == Int64(size + count * data.count))
+        precondition(growth < 128 * 1024 * 1024, "Peak RSS grew by \(growth) bytes")
+        precondition(fm.fileExists(atPath: large.path) && fm.fileExists(atPath: root.appendingPathComponent(game).path))
+        print("Folder memory check passed: 2048 small files + 384 MiB asset, peak RSS increase \(growth) bytes")
     }
 
     static func nestedGames(_ tmp: URL, _ exe: Data, _ data: Data) throws {
