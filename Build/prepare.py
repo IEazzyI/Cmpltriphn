@@ -328,6 +328,28 @@ def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
     for patch in ("buttons", "permissions", "shader-player", "romfs-export"):
         subprocess.run(["patch", "-p1", "-i", str(ROOT/f"Build/{patch}.patch")], cwd=base, check=True)
+    # Keep exported RomFS image paired with the IPA by filename.
+    export_source = base/"ios-app/HyperCore/System/IPAExport.swift"
+    replace_once(export_source,
+                 '    nonisolated static func companionDir(for game: GameEntry) -> URL {\\n        exportsDir.appendingPathComponent(ExportedGame.companionFolderName(name: game.name, titleId: game.id), isDirectory: true)\\n    }'.replace('\\n', '\n'),
+                 '''    nonisolated static func companionDir(for game: GameEntry) -> URL {
+        exportsDir.appendingPathComponent(ExportedGame.companionFolderName(name: game.name, titleId: game.id), isDirectory: true)
+    }
+
+    // An exported external image is identifiable beside its matching IPA.
+    nonisolated static func companionImageName(ipaPath: String) -> String {
+        let base = URL(fileURLWithPath: ipaPath).deletingPathExtension().lastPathComponent
+        return (base.isEmpty ? "Game" : base) + ".RomFS.img"
+    }''')
+    replace_once(export_source, '        let folder = Self.companionDir(for: game)\\n        let besideImage ='.replace('\\n','\n'),
+                 '        let folder = Self.companionDir(for: game)\\n        let imageName = Self.companionImageName(ipaPath: plan?.ipa ?? (game.name + ".ipa"))\\n        let besideImage ='.replace('\\n','\n'))
+    replace_once(export_source, 'folder.appendingPathComponent("RomFS.img") : nil', 'folder.appendingPathComponent(imageName) : nil')
+    replace_once(export_source, 'nonisolated static func writeCompanions(game: GameEntry, folder: URL, romfs: URL?, linkRomfsFrom: URL?, shaders: Bool,',
+                 'nonisolated static func writeCompanions(game: GameEntry, folder: URL, imageName: String, romfs: URL?, linkRomfsFrom: URL?, shaders: Bool,')
+    replace_once(export_source, 'let romfsDest = folder.appendingPathComponent("RomFS.img")',
+                 'let romfsDest = folder.appendingPathComponent(imageName)')
+    replace_once(export_source, 'Self.writeCompanions(game: game, folder: folder, romfs: besideImage, linkRomfsFrom: linkRomfs,',
+                 'Self.writeCompanions(game: game, folder: folder, imageName: imageName, romfs: besideImage, linkRomfsFrom: linkRomfs,')
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
     shutil.copyfile(ROOT/"App/ForgeControls.m", app/"App/ForgeControls.m")
