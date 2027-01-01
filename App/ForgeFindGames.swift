@@ -7,6 +7,7 @@ struct ForgeFindGames: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var shelf: Shelf
+    @EnvironmentObject private var queue: BuildQueue
     @EnvironmentObject private var chain: ChainRunner
     @State private var folder = Engine.gamesDir
     @State private var picking = false
@@ -74,7 +75,18 @@ struct ForgeFindGames: View {
                         if let selection { review(selection) }
                         if !matches.isEmpty { rows("Подходящие NRO", matches) }
                         rows(matches.isEmpty ? "NRO" : "Другие NRO", paths.filter { ports.contains($0) })
-                        rows("Образы и ExeFS", paths.filter { !ports.contains($0) })
+                        let images = paths.filter { !ports.contains($0) }
+                        if !images.isEmpty {
+                            if ports.isEmpty {
+                                rows("Образы и ExeFS", images)
+                            } else {
+                                DisclosureGroup("Другие файлы · " + String(images.count)) {
+                                    ForEach(images.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { path in
+                                        Button(path) { add(path) }.disabled(busy || chain.running || IPAExport.isExporting)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 .onChange(of: selection) { old, current in
@@ -109,27 +121,33 @@ struct ForgeFindGames: View {
     private func review(_ path: String) -> some View {
         Section {
             Text(path).font(.subheadline.bold()).textSelection(.enabled).id("port-review")
-            Picker("Ресурсы NRO", selection: $resources) {
-                ForEach(ForgePort.ResourceScope.allCases, id: \.self) { mode in
-                    Text(mode.rawValue).tag(mode)
+            DisclosureGroup("Откуда брать файлы · " + resources.rawValue) {
+                Picker("Ресурсы NRO", selection: $resources) {
+                    ForEach(ForgePort.ResourceScope.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }.disabled(busy)
+                switch resources {
+                case .package: Text("Берём папку игры вместе с switch и соседними данными.")
+                case .tree: Text("Все ветки выбранной папки. Проверь, нет ли посторонних файлов.")
+                case .nearby: Text("Папка самого NRO и её подпапки.")
+                case .matched: Text("Только типовые ресурсы рядом с NRO.")
                 }
-            }.disabled(busy)
-            switch resources {
-            case .package: Text("Берём папку игры вместе с switch и соседними данными.")
-            case .tree: Text("Все ветки выбранной папки. Проверь, нет ли посторонних файлов.")
-            case .nearby: Text("Папка самого NRO и её подпапки.")
-            case .matched: Text("Только типовые ресурсы рядом с NRO.")
             }
             if let preview {
-                Text("В пакет войдёт · " + preview.summary).font(.headline)
+                Text("Данные игры · " + preview.summary).font(.headline)
                 if let largest = preview.largest {
                     Text("Крупнейший файл · " + largest).font(.footnote).textSelection(.enabled)
                 } else {
                     Text("Внешних данных нет. Если они лежат в другой ветке, выбери «Вся папка».").foregroundStyle(.orange)
                 }
-                Button { add(path) } label: {
-                    Label("Добавить NRO с ресурсами", systemImage: "plus.circle.fill")
-                }.disabled(busy || chain.running || IPAExport.isExporting)
+                Button { add(path, build: true) } label: {
+                    Label("Собрать игру", systemImage: "hammer.fill")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(busy || chain.running || IPAExport.isExporting || !DeviceCompat.canRun)
+                Button("Только добавить для настройки") { add(path) }
+                    .disabled(busy || chain.running || IPAExport.isExporting)
             } else if let previewError {
                 Text(previewError).foregroundStyle(.orange)
             } else {
@@ -138,7 +156,7 @@ struct ForgeFindGames: View {
         } header: {
             Text("Выбранный порт")
         } footer: {
-            Text("Здесь показаны внешние файлы. Встроенные данные NRO учитываются при упаковке.")
+            Text("Встроенные данные добавятся автоматически. После сборки нажми «Экспорт IPA».")
         }
         .task(id: resources.rawValue + "/" + path) {
             preview = nil
@@ -226,7 +244,7 @@ struct ForgeFindGames: View {
         busy = false
     }
 
-    @MainActor private func add(_ path: String) {
+    @MainActor private func add(_ path: String, build: Bool = false) {
         guard !busy, !chain.running, !IPAExport.isExporting else { return }
         busy = true
         importing = true
@@ -246,6 +264,18 @@ struct ForgeFindGames: View {
                 GamesFolder.shared.scan()
                 shelf.notice = nested ? "Открыто из games без копирования · " + path
                     : "Добавлено · " + path + "\n" + result.summary
+                if build, let id = result.portID, !chain.running, !IPAExport.isExporting {
+                    // Use this exact file even when the shelf still lists a forwarder
+                    // or a previous package with the same title ID.
+                    let name = result.archive.deletingPathExtension().lastPathComponent
+                    let size = try result.archive.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    let entry = ImportEntry(id: result.archive.path, name: name, size: Int64(size),
+                                            kind: "NUP", titleId: id, icon: nil, meta: nil)
+                    let item = ShelfItem(id: "f:" + entry.id, name: name, titleId: id, kind: "NUP",
+                                         size: entry.size, icon: nil, state: .notBuilt, importEntry: entry)
+                    shelf.requestedTab = "Build"
+                    shelf.build(item, library: library, chain: chain, queue: queue)
+                }
                 dismiss()
             } catch {
                 issue = error.localizedDescription

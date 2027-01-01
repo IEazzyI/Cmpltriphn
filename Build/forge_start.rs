@@ -1,0 +1,154 @@
+// Startup ABI for standalone, self-relocating libnx modules. The host loads
+// SDK programs through a series of exports. libnx owns that initialization
+// itself: give it the main thread handle and enter its CRT exactly once.
+use crate::{Fail, Res, rewriter::Rw};
+use ibuilder_a64::asm;
+
+fn word(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(b[off..off+4].try_into().unwrap())
+}
+
+fn adr_target(op: u32, pc: usize, reg: u32) -> Option<usize> {
+    if op & 0x9f00_001f != 0x1000_0000 | reg { return None; }
+    let imm = (((op >> 5) & 0x7ffff) << 2) | ((op >> 29) & 3);
+    let delta = ((imm << 11) as i32 >> 11) as i64;
+    usize::try_from(pc as i64 + delta).ok()
+}
+
+pub fn detect(name: &str, file: &[u8], b: &[u8]) -> Res<bool> {
+    if name != "main" || file.get(16..20) != Some(b"NRO0") || file.starts_with(b"NSO0") {
+        return Ok(false);
+    }
+    let unsupported = || Fail::new("У этого NRO неизвестный способ запуска. Нужен самостоятельный порт libnx с точкой входа и MOD0.");
+    if b.len() < 0x90 { return Err(unsupported()); }
+    let m = word(b, 4) as usize;
+    let text = word(b, 0x24) as usize;
+    if m < 128 || m % 4 != 0 || m + 32 > b.len() || &b[m..m+4] != b"MOD0" || text > b.len() {
+        return Err(unsupported());
+    }
+    // Don't touch an SDK-style main. Require the standard libnx start branch
+    // and its PC-relative references to the original image and original MOD0.
+    if &b[8..16] != b"HOMEBREW" && &b[m+28..m+32] != b"LNY0" { return Ok(false); }
+    if word(b,0) != 0x1400_0020 || text < 0x90 { return Err(unsupported()); }
+    let start = (128..text.min(256)-11).step_by(4).any(|pc| {
+        adr_target(word(b,pc), pc, 0) == Some(0)
+        && adr_target(word(b,pc+4), pc+4, 1) == Some(m)
+        && word(b,pc+8) >> 26 == 0b100101
+    });
+    let dyn_off = (m as i64) + (word(b,m+4) as i32 as i64);
+    if !start || dyn_off < 128 || dyn_off % 8 != 0 || dyn_off as usize + 16 > b.len() {
+        return Err(unsupported());
+    }
+    Ok(true)
+}
+
+const EXPORTS: [&str; 9] = [
+    "_init_libc0", "nnosInitialize", "_init_libc1", "nninitInitializeSdkModule",
+    "_ZN2nn2os11SetHostArgcEi", "_ZN2nn2os11SetHostArgvEPPc", "nninitStartup", "_init_libc2", "nnMain"
+];
+
+// The rewriter has already consumed the NRO-specific DSO and segment fields
+// at 0x60..0x80. Use that space in the compiled copy for the host's MOD0.
+// Its dynamic section exposes only the startup ABI. The CRT addresses the
+// original MOD0 via ADR, so RELA/RELR and constructors run once, in libnx.
+const HOST_MOD: usize = 0x60;
+fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
+    let orig = word(b,4) as usize;
+    if orig < 128 || orig + 28 > b.len() || storage < 0 || storage & 7 != 0 {
+        return Err(Fail::new("libnx: invalid module layout"));
+    }
+    let at = |buf: &Vec<u8>| start + buf.len() as i64;
+    let ret = at(area);
+    let init = ret + 4;
+    let main = init + 12;
+    let slot = ((storage & 4095) / 8) as u32;
+    // No SDK runtime is linked. Its phase callbacks return to the host.
+    // The one state carried from nnosInitialize to nnMain is the thread ID.
+    const RET: u32 = 0xd65f_03c0;
+    for ins in [RET, asm::adrp(9,init,storage)?, asm::strx(0,9,slot), RET,
+                asm::adrp(9,main,storage)?, asm::ldrx(1,9,slot), asm::movx(0,31),
+                asm::b(main+12,0)?] {
+        area.extend_from_slice(&ins.to_le_bytes());
+    }
+    while area.len() % 8 != 0 { area.push(0); }
+    let dyn_addr = at(area);
+    let sym = dyn_addr + 48;
+    let strings = sym + ((EXPORTS.len()+1)*24) as i64;
+    for x in [6i64, sym, 5, strings, 0, 0] { area.extend_from_slice(&x.to_le_bytes()); }
+    area.extend_from_slice(&[0;24]);
+    let mut names = vec![0u8];
+    for name in EXPORTS {
+        let value = match name { "nnosInitialize" => init, "nnMain" => main, _ => ret };
+        area.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        area.extend_from_slice(&[0x12,0,1,0]);
+        area.extend_from_slice(&value.to_le_bytes());
+        area.extend_from_slice(&0u64.to_le_bytes());
+        names.extend_from_slice(name.as_bytes());
+        names.push(0);
+    }
+    area.extend_from_slice(&names);
+    while area.len() % 8 != 0 { area.push(0); }
+    let mut header = [0u8;32];
+    header[..4].copy_from_slice(b"MOD0");
+    for (i, addr) in [(4,dyn_addr),(8, storage),(12,storage+8)] {
+        let relative = i32::try_from(addr - HOST_MOD as i64).map_err(|_| Fail::new("libnx: module too large"))?;
+        header[i..i+4].copy_from_slice(&relative.to_le_bytes());
+    }
+    b[HOST_MOD..HOST_MOD+32].copy_from_slice(&header);
+    b[4..8].copy_from_slice(&(HOST_MOD as u32).to_le_bytes());
+    Ok(())
+}
+
+pub fn link(rw: &mut Rw<'_>) -> Res<()> {
+    let slot = (rw.data_end-8) & !7;
+    emit(&mut rw.img.b, &mut rw.patch_front, rw.patch_off, slot)?;
+    rw.say("NXForgeGG: libnx CRT startup, guest-owned relocation and initialization");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Vec<u8> {
+        let mut b = vec![0;4096];
+        b[8..16].copy_from_slice(b"HOMEBREW");
+        b[16..20].copy_from_slice(b"NRO0");
+        b[256..260].copy_from_slice(b"MOD0");
+        for (p,w) in [(0,0x14000020u32),(4,256),(36,4096),(260,256),
+                      (128,0x10fffc00),(132,0x100003e1),(136,0x94000010)] {
+            b[p..p+4].copy_from_slice(&w.to_le_bytes());
+        }
+        b
+    }
+    #[test]
+    fn forge_libnx_host_exports_and_original_start() {
+        let orig = sample();
+        assert!(detect("main",&orig,&orig).unwrap());
+        assert!(!detect("plugin",&orig,&orig).unwrap());
+        let mut broken = orig.clone();
+        broken[132] = 0;
+        assert!(detect("main",&broken,&broken).is_err());
+        for off in [-0x2000000i64,0x80000] {
+            let mut b = orig.clone();
+            let mut area = vec![0u8;12];
+            emit(&mut b,&mut area,off,0x4228).unwrap();
+            assert_eq!(&b[128..],&orig[128..]);
+            assert_eq!(word(&b,4),96);
+            let d = (word(&b,100) as i32 as i64 + 96 - off) as usize;
+            let address = |i| i64::from_le_bytes(area[i..i+8].try_into().unwrap()) - off;
+            let syms = address(d+8) as usize;
+            let names = address(d+24) as usize;
+            assert_eq!(names-syms,240);
+            for (i,name) in EXPORTS.iter().enumerate() {
+                let a = syms + (i+1)*24;
+                let k = names + word(&area,a) as usize;
+                assert_eq!(&area[k..k+name.len()], name.as_bytes());
+                if *name == "nnMain" {
+                    let branch = address(a+8) as usize + 12;
+                    let delta = ((word(&area,branch)<<6) as i32 >> 4) as i64;
+                    assert_eq!(off+branch as i64+delta,0);
+                }
+            }
+        }
+    }
+}

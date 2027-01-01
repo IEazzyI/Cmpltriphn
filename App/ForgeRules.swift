@@ -2,12 +2,12 @@ import Foundation
 
 enum ForgeRules {
     enum ImageMode: Equatable {
-        case stored, materialize, reference, unknown
+        case stored, materialize, nup, unknown
         init(_ kind: String) {
             switch kind {
             case "full": self = .stored
             case "descriptor2": self = .materialize
-            case "descriptor1": self = .reference
+            case "descriptor1": self = .nup
             default: self = .unknown
             }
         }

@@ -24,6 +24,19 @@ if [[ ! -s .work/player/Classic/0100535012974000/player.z ]]; then
         rm -rf "$OUT/player/Classic"
     fi
 fi
+# On a native rebuild, exercise the Swift writer and Rust reader together.
+# Native cache hits restore only the verified archives, not the patched sources.
+if [[ -f "$SRC/crates/ibuilder-ffi/src/forge_image.rs" ]]; then
+    (
+        export FORGE_NUP_FIXTURE="$OUT/port-test.nup"
+        rm -f "$FORGE_NUP_FIXTURE"
+        swiftc App/ForgePort.swift Tests/PortChecks.swift -o "$OUT/port-fixture"
+        "$OUT/port-fixture"
+        test -s "$FORGE_NUP_FIXTURE"
+        cd "$SRC"
+        RUSTUP_TOOLCHAIN="${RUST}" cargo test --locked --lib -p ibuilder-ffi -p ibuilder-rewrite -p ibuilder-shadersplit -- forge_
+    )
+fi
 python3 Build/prepare.py ui "$SRC"
 swift Build/icon.swift "$SRC/ios-app/HyperCore/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 plutil -lint "$SRC"/ios-app/HyperCore/Localization/ru.lproj/*.strings

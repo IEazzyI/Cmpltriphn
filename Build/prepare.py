@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.15.3"
+VERSION = "0.16.0"
 
 
 def replace_once(path, old, new):
@@ -19,7 +19,71 @@ def replace_once(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def port_native(base):
+    crates = base/"crates"
+    for target, module in (("ffi", "forge_image"), ("rewrite", "forge_start"), ("shadersplit", "forge_dksh")):
+        path = crates/("ibuilder-" + target)/"src"
+        shutil.copyfile(ROOT/"Build"/(module+".rs"), path/(module+".rs"))
+        with (path/"lib.rs").open("a") as f:
+            f.write("\nmod " + module + ";\n")
+
+    # Use the same cancellable progress callback as the NCA export path.
+    export = crates/"ibuilder-ffi/src/export.rs"
+    src = export.read_text()
+    a = src.index("        let sc = match romfs_nca::read_sidecar(&sidecar)", src.index('fn ibuilder_export_full_image('))
+    b = src.index("        let say_line =", a)
+    end = src.index("        let say_ref:", b)
+    replace_once(export, src[a:end], src[b:end] + """        let mut magic = [0u8; 8];
+        if std::fs::File::open(&sidecar).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok()
+            && &magic == ibuilder_nup::romfs_src::SRC_MAGIC {
+            return match crate::forge_image::materialize(&docs, &sidecar, Path::new(&image), &CANCEL, &progress_fn) {
+                Ok(n) => { say_line(&format!("NUP → RomFS · {n} байт")); 0 }
+                Err(reason) => fail(reason),
+            };
+        }
+""" + src[a:b])
+    rewrite = crates/"ibuilder-rewrite/src/rewriter.rs"
+    replace_once(rewrite, "    let bss = module.bss as i64;", """    let libnx = crate::forge_start::detect(name, file, &module.image)?;
+    let bss = module.bss as i64 + if libnx { 16 } else { 0 };""")
+    replace_once(rewrite, "    rw.run()?;\n    rw.finish()", """    rw.run()?;
+    if libnx { crate::forge_start::link(&mut rw)?; }
+    rw.finish()""")
+    pipeline = crates/"ibuilder-pipeline/src/rewrite.rs"
+    replace_once(pipeline, "    h.update(version.as_bytes());", r"""    h.update(version.as_bytes());
+    if src.file_name().and_then(|s| s.to_str()) == Some("main") {
+        let mut hdr = [0u8; 20];
+        if fs::File::open(src)?.read_exact(&mut hdr).is_ok() && &hdr[16..] == b"NRO0" {
+            h.update(b"\0forge-libnx-v1");
+        }
+    }""")
+    split = crates/"ibuilder-shadersplit/src"
+    replace_once(split/"scan.rs", '    if ext.eq_ignore_ascii_case(".glslcobj") {', '''    if ext.eq_ignore_ascii_case(".dksh") {
+        let src = f.loc.open().map_err(ioerr)?;
+        if src.len() <= 16 * 1024 * 1024 {
+            let raw = src.read_all().map_err(ioerr)?;
+            if let Some(found) = crate::forge_dksh::decode(&raw, rel) {
+                return finish(cx, rel, found, [], Trees::new());
+            }
+        }
+        return Ok(FileResult::empty(rel));
+    }
+    if ext.eq_ignore_ascii_case(".glslcobj") {''')
+    record = split/"record.rs"
+    replace_once(record, '    // Monster Boy .glslcobj', '''    Reader {
+        name: "dksh",
+        rev: 1,
+        claims: &[".dksh"],
+        tags: &[],
+    },
+    // Monster Boy .glslcobj''')
+    replace_once(record, '    } else if lower.ends_with(".glslcobj") {', '''    } else if lower.ends_with(".dksh") {
+        out.push("dksh");
+    } else if lower.ends_with(".glslcobj") {''')
+    replace_once(record, "diesel=1 drp=2", "diesel=1 dksh=1 drp=2")
+
+
 def native(base):
+    port_native(base)
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/nro.patch")], cwd=base, check=True)
     shutil.copyfile(ROOT/"Build/nro.rs", base/"crates/ibuilder-pipeline/src/nro.rs")
     profile = base/"crates/ibuilder-profile/src"
@@ -343,6 +407,14 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
                            startRadius: 0, endRadius: 430)
         }.ignoresSafeArea()""")
     writer = app/"System/IPAExport.swift"
+    replace_once(root, '.sheet(item: $shelf.exporting) { game in ExportSheet(game: game) }',
+                 '.sheet(item: $shelf.exporting) { game in ForgeExport(game: game).environmentObject(chain) }')
+    replace_once(writer, 'else if embedding, romfsKind == "descriptor2" {',
+                 'else if embedding, romfsKind == "descriptor2" || romfsKind == "descriptor1" {')
+    replace_once(writer, '(embed && kind == "descriptor2" ? tmpImage : nil)',
+                 '(embed && (kind == "descriptor1" || kind == "descriptor2") ? tmpImage : nil)')
+    replace_once(writer, '; _ = Engine.loadDirectKeys(reason: "export")',
+                 '; if kind == "descriptor2" { _ = Engine.loadDirectKeys(reason: "export") }')
     replace_once(writer, 'final class IPAExport: ObservableObject {',
                  'final class IPAExport: ObservableObject {\n    var classicTarget: ClassicTarget?')
     replace_once(writer, 'c.raw.out_dir = c.str(Self.exportsDir.path)',

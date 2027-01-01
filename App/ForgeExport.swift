@@ -45,10 +45,10 @@ struct ForgeExport: View {
                         Text(ForgeRussian.display(error)).foregroundStyle(.orange).textSelection(.enabled)
                     }
                     if classicTarget == nil && !loading && !writer.running && writer.result == nil {
-                        ForgePermissions(id: game.id)
-                        Button("Другие варианты экспорта") { advanced = true }
-                        Text("В расширенном режиме можно вынести RomFS или шейдеры в отдельные файлы.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        DisclosureGroup("Права и другие варианты") {
+                            ForgePermissions(id: game.id)
+                            Button("Расширенный экспорт") { advanced = true }
+                        }
                     }
                 }.frame(maxWidth: 600, alignment: .leading).padding(22)
             }
@@ -90,7 +90,7 @@ struct ForgeExport: View {
                 return
             }
             issue = nil
-            writer.start(game: game, signing: signing, embed: p.romfsKind == "descriptor2")
+            writer.start(game: game, signing: signing, embed: p.romfsKind == "descriptor2" || p.romfsKind == "descriptor1")
             return
         }
         issue = error
@@ -99,7 +99,8 @@ struct ForgeExport: View {
     private func blocker(_ p: ExportPlanInfo, free: Int64) -> String? {
         switch ForgeRules.ImageMode(p.romfsKind) {
         case .unknown: return "Формат образа пока не поддерживается быстрым экспортом."
-        case .reference: return "Этой сборке нужен исходный контейнер. Выбери расширенный экспорт."
+        case .nup:
+            if p.romfsImageLen <= 0 { return "Нет данных игры. Пересобери порт." }
         case .materialize:
             if !Engine.keysPresent { return "Для сборки полного образа нужно добавить prod.keys." }
             if p.romfsImageLen <= 0 { return "Не удалось определить размер полного образа." }
@@ -118,7 +119,9 @@ struct ForgeExport: View {
             LabeledContent("Нужно при сборке", value: byteText(sizes.needed))
             LabeledContent("Свободно", value: byteText(available))
         }.font(.subheadline.monospacedDigit()).forgeCard()
-        Text(p.bundleId).font(.footnote.monospaced()).textSelection(.enabled)
+        if p.romfsKind == "descriptor1" {
+            Text("Данные из NUP войдут в IPA. Файл NUP нужен до конца экспорта.").font(.subheadline)
+        }
         if sizes.total > 4 << 30 {
             Text("Размер больше 4 ГБ. Установщик должен поддерживать ZIP64.").foregroundStyle(.orange)
         }
@@ -154,7 +157,7 @@ struct ForgeExport: View {
             case nil: ProgressView("Читаем манифест IPA…")
             case .complete: Label("Образ и шейдеры внутри IPA", systemImage: "checkmark.seal.fill").foregroundStyle(.mint)
             case .externalData: Text("Манифест указывает на внешние данные. Сохрани исходные файлы.").foregroundStyle(.orange)
-            case .missingShaders: Text("Манифест не подтверждает наличие шейдеров.").foregroundStyle(.orange)
+            case .missingShaders: Text("Данные игры внутри IPA. Готовые шейдеры не подтверждены.").foregroundStyle(.orange)
             case .mismatch, .unreadable: Text("Не удалось подтвердить игру в архиве. Повтори экспорт перед установкой.").foregroundStyle(.orange)
             }
             Text(file.lastPathComponent).bold().textSelection(.enabled)

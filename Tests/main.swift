@@ -13,7 +13,7 @@ for key in ["aoc_sparse","containers"] { precondition(audit([key:"file"]) == .ex
 precondition(ForgeRules.inspect(nil, expected:"") == .unreadable)
 precondition(ForgeRules.ImageMode("full") == .stored)
 precondition(ForgeRules.ImageMode("descriptor2") == .materialize)
-precondition(ForgeRules.ImageMode("descriptor1") == .reference)
+precondition(ForgeRules.ImageMode("descriptor1") == .nup)
 precondition(ForgeRules.ImageMode("future") == .unknown)
 precondition(ForgeRules.fraction(.nan) == 0 && ForgeRules.fraction(1.1) == 1 && ForgeRules.fraction(-1) == 0)
 precondition(!ForgeRules.enoughSpace(free: .max, needed: .max))

@@ -319,6 +319,7 @@ enum ForgePort {
         let archive: URL
         let resourceCount: Int
         let resourceBytes: Int64
+        var portID: String? = nil
 
         var summary: String {
             let size = ByteCountFormatter.string(fromByteCount: resourceBytes, countStyle: .file)
@@ -833,6 +834,6 @@ enum ForgePort {
             count += dir.files.count
             for part in dir.files.values { bytes += Int64(part.length) }
         }
-        return Receipt(archive:archive,resourceCount:count,resourceBytes:bytes)
+        return Receipt(archive:archive,resourceCount:count,resourceBytes:bytes, portID: String(format: "%016llX", UInt64(id)))
     }
 }

@@ -28,6 +28,10 @@ import Darwin
         precondition(reused == result)
         let files = try fm.contentsOfDirectory(at:out,includingPropertiesForKeys:nil)
         precondition(files.count == 1 && files[0].pathExtension == "nup")
+        if let fixture = ProcessInfo.processInfo.environment["FORGE_NUP_FIXTURE"] {
+            try fm.copyItem(at: files[0], to: URL(fileURLWithPath: fixture))
+            return
+        }
         let bytes = try Data(contentsOf:files[0])
         func read(_ p:Int) -> Int { (0..<4).reduce(0) { $0 | Int(bytes[p+$1]) << (8*$1) } }
         precondition(bytes.prefix(4) == Data([78,85,80,1]) && read(64) == bytes.count)
