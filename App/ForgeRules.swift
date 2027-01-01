@@ -3,6 +3,8 @@ import Foundation
 enum ForgeRules {
     enum ImageMode: Equatable {
         case stored, materialize, nup, unknown
+        var needsImage: Bool { self == .materialize || self == .nup }
+
         init(_ kind: String) {
             switch kind {
             case "full": self = .stored
@@ -14,18 +16,42 @@ enum ForgeRules {
     }
 
     enum Receipt: Equatable {
-        case complete, externalData, missingShaders, mismatch, unreadable
+        case complete, separate, invalidCompanion, externalData, missingShaders, mismatch, unreadable
     }
 
     // A file with the expected name is insufficient. Check the player's own manifest,
     // including sparse add-ons, before advertising that all game data is in the IPA.
-    static func inspect(_ manifest: [String: String]?, expected: String) -> Receipt {
+    static func inspect(_ manifest: [String: String]?, expected: String,
+                        separate: Bool = false, image: URL? = nil) -> Receipt {
         guard let m = manifest, let title = m["title_id"], !title.isEmpty, !expected.isEmpty else { return .unreadable }
         guard title.caseInsensitiveCompare(expected) == .orderedSame else { return .mismatch }
+        if separate {
+            guard m["romfs"] == "absent", let image,
+                  let bytes = UInt64(m["romfs_omitted_bytes"] ?? ""),
+                  validImage(image, bytes: bytes) else { return .invalidCompanion }
+            if !(m["containers"] ?? "").isEmpty || !(m["aoc_sparse"] ?? "").isEmpty { return .externalData }
+            return m["shaders"] == "present" ? .separate : .missingShaders
+        }
         guard m["romfs"] == "full", (m["aoc_sparse"] ?? "").isEmpty,
               (m["containers"] ?? "").isEmpty else { return .externalData }
         guard m["shaders"] == "present" else { return .missingShaders }
         return .complete
+    }
+
+    // DMROMFS1 ends with an index of 24-byte entries and a name pool.
+    // Validate the header against the manifest without reading game payloads.
+    static func validImage(_ url: URL, bytes: UInt64) -> Bool {
+        guard bytes >= 32, let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        guard let header = try? file.read(upToCount: 32), header.count == 32,
+              header.prefix(8) == Data("DMROMFS1".utf8),
+              (try? file.seekToEnd()) == bytes else { return false }
+        func word(_ start: Int) -> UInt64 {
+            header[start..<(start + 8)].reversed().reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        }
+        let offset = word(8), length = word(16), count = word(24)
+        return offset >= 32 && offset <= bytes && length == bytes - offset && length <= (1 << 30)
+            && count > 0 && count <= length / 24
     }
 
     static func fraction(_ value: Double) -> Double {

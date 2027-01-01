@@ -5,10 +5,12 @@ swiftc .engine/ios-app/HyperCore/Library/TouchLayoutLogic.swift App/ForgeButtons
 swiftc App/ForgePort.swift Tests/PortChecks.swift -o "$RUNNER_TEMP/port-checks"
 "$RUNNER_TEMP/port-checks"
 python3 Tests/test_distribution.py
-swiftc App/ForgeRules.swift Tests/main.swift -o "$RUNNER_TEMP/forge-tests"
-"$RUNNER_TEMP/forge-tests"
 bash .engine/scripts/gate-swift-tests.sh
 python3 Build/prepare.py ui .engine
+# Exercise the actual patched export planner without the device-only signing code.
+sed -n '/^struct ExportPlanInfo: Equatable {$/,/^}$/p' .engine/ios-app/HyperCore/System/IPAExport.swift > "$RUNNER_TEMP/ExportPlanInfo.swift"
+swiftc -D FORGE_EXPORT_PLAN App/ForgeRules.swift "$RUNNER_TEMP/ExportPlanInfo.swift" Tests/main.swift -o "$RUNNER_TEMP/forge-tests"
+"$RUNNER_TEMP/forge-tests"
 cd .engine
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -fmodules -target arm64-apple-ios26.0 -isysroot "$sdk" ios-app/HyperCore/App/ForgeControls.m

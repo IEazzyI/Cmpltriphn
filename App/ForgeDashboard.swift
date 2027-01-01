@@ -248,7 +248,7 @@ struct ForgeDashboard: View {
                 }
                 actions {
                     if let game = item.game, game.built, item.staleReason == nil {
-                        Text("3. Сохрани IPA без подписи в NXForgeGG → Exports.").font(.footnote)
+                        Text("3. Выбери, где сохранить данные игры — в IPA или отдельным RomFS.img.").font(.footnote)
                         Button { destination = nil; exportGame = game } label: {
                             Label("Экспорт IPA", systemImage: "square.and.arrow.up")
                         }.buttonStyle(.borderedProminent).disabled(busy)
@@ -394,7 +394,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.16.0") {
+                Section("NXForgeGG 0.16.1") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

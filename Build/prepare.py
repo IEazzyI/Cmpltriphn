@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 
 
 def replace_once(path, old, new):
@@ -237,7 +237,7 @@ def strings(loc):
 
 def ui(base):
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/reactor.patch")], cwd=base,check=True)
-    for patch in ("buttons", "permissions", "shader-player"):
+    for patch in ("buttons", "permissions", "shader-player", "romfs-export"):
         subprocess.run(["patch", "-p1", "-i", str(ROOT/f"Build/{patch}.patch")], cwd=base, check=True)
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
@@ -332,57 +332,32 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
                 }
                 guard let adopted = TemporaryImportCleanup.adopt(url)""")
     build = app/"Build/BuildView.swift"
-    replace_once(build, """            library.registerPicked(url)
-            games.scan()
-            library.refresh()""", """            if ForgePort.isPort(url) || url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                portQueue.append(url)
-                nextPort()
-            } else {
-                library.registerPicked(url)
-                games.scan()
-            }""")
-    replace_once(build, "    @State private var activeTab:", """    @State private var advanced = false
-    @State private var portQueue: [URL] = []
-    @State private var portSelection: ForgePort.Selection?
-    @State private var chosenPath: String?
-    @State private var preparingPort = false
-    @State private var activeTab:""")
-    replace_once(build, "        .scrollIndicators(.hidden)\n        .onAppear { applyRequestedBuildTab()", """        .scrollIndicators(.hidden)
-        .sheet(item: $portSelection, onDismiss: {
-            let path = chosenPath
-            chosenPath = nil
-            if path == nil && !portQueue.isEmpty { portQueue.removeFirst() }
-            nextPort(selected: path)
+    for view in (build, library_view, root):
+        replace_once(view, "    @State private var pickFolder = false",
+                     "    @StateObject private var forgeImports = ForgeImports()\n    @State private var pickFolder = false")
+        replace_once(view, "        .sheet(item: $folderSheet) { model in", """        .sheet(item: $forgeImports.selection, onDismiss: {
+            forgeImports.resume(library, shelf)
         }) { selection in
-            ForgePortPicker(selection: selection) { chosenPath = $0 }
+            ForgePortPicker(selection: selection) { forgeImports.chosen = $0 }
         }
-        .onAppear { applyRequestedBuildTab()""")
-    replace_once(build, "    private func presentPicker() {", """    private func nextPort(selected: String? = nil) {
-        guard !preparingPort, portSelection == nil, let url = portQueue.first else { return }
-        preparingPort = true
-        shelf.notice = "Проверка игры и подготовка ресурсов…"
-        let destination = Engine.gamesDir
-        Task { @MainActor in
-            do {
-                let prepared = try await ForgePort.worker.prepare(url, target: destination, selected: selected)
-                library.registerPicked(prepared?.archive ?? url)
-                shelf.notice = prepared?.summary
-                games.scan()
-            } catch let request as ForgePort.Selection {
-                shelf.notice = nil
-                preparingPort = false
-                portSelection = request
+        .sheet(item: $folderSheet) { model in""")
+        replace_once(view, "if case .success(let url) = result { folderSheet = FolderImportModel(folder: url) }",
+                     """if case .success(let url) = result {
+                forgeImports.folder(url, library: library, shelf: shelf) {
+                    folderSheet = FolderImportModel(folder: url)
+                }
+            }""")
+        scan = "GamesFolder.shared" if view == root else "games"
+        indent = " " * (20 if view == root else 12)
+        replace_once(view, f"library.registerPicked(url)\n{indent}{scan}.scan()\n{indent}library.refresh()",
+                     "forgeImports.add(url, library: library, shelf: shelf)")
+    replace_once(root, "            let inbox = url.standardizedFileURL", """            if url.isFileURL && ForgePort.isPort(url) {
+                forgeImports.add(url, library: library, shelf: shelf)
                 return
-            } catch {
-                shelf.notice = "Не удалось добавить игру. " + error.localizedDescription
             }
-            portQueue.removeFirst()
-            preparingPort = false
-            nextPort()
-        }
-    }
-
-    private func presentPicker() {""")
+            let inbox = url.standardizedFileURL""")
+    replace_once(build, "    @State private var activeTab:", """    @State private var advanced = false
+    @State private var activeTab:""")
     replace_once(build, "                header(local: all.count", """                if !advanced {
                     ForgeDashboard(items: all, pick: addFile, advanced: { advanced = true },
                                    cancel: { confirmCancel = true }, log: { showLog = true })
@@ -409,10 +384,6 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
     writer = app/"System/IPAExport.swift"
     replace_once(root, '.sheet(item: $shelf.exporting) { game in ExportSheet(game: game) }',
                  '.sheet(item: $shelf.exporting) { game in ForgeExport(game: game).environmentObject(chain) }')
-    replace_once(writer, 'else if embedding, romfsKind == "descriptor2" {',
-                 'else if embedding, romfsKind == "descriptor2" || romfsKind == "descriptor1" {')
-    replace_once(writer, '(embed && kind == "descriptor2" ? tmpImage : nil)',
-                 '(embed && (kind == "descriptor1" || kind == "descriptor2") ? tmpImage : nil)')
     replace_once(writer, '; _ = Engine.loadDirectKeys(reason: "export")',
                  '; if kind == "descriptor2" { _ = Engine.loadDirectKeys(reason: "export") }')
     replace_once(writer, 'final class IPAExport: ObservableObject {',

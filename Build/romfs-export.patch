@@ -1,0 +1,219 @@
+--- a/ios-app/HyperCore/System/IPAExport.swift
++++ b/ios-app/HyperCore/System/IPAExport.swift
+@@ -73,7 +73,13 @@
+     }
+ 
+     /// « Sans RomFS.img » applies: a full image (left out), or a DirectArchive .nsp/.xci game (its full image written beside the IPA).
+-    var canOmitRomfs: Bool { (romfsKind == "full" && romfs > 0) || romfsKind == "descriptor2" }
++    var needsImage: Bool { ForgeRules.ImageMode(romfsKind).needsImage }
++    var canOmitRomfs: Bool { (romfsKind == "full" && romfs > 0) || needsImage }
++    var imageWarnings: [String] {
++        // A reference plan is used for estimates. Its container warning does not
++        // apply once we have converted the base image into a full DMROMFS1.
++        warnings.filter { !needsImage || !$0.hasPrefix("le jeu n'est pas dans l'IPA") }
++    }
+ 
+     /// What leaving the shader library out saves (the library's own files: its small tables stay).
+     var shadersSaved: Int64 { max(0, totalWithShaders - totalWithoutShaders) }
+@@ -85,15 +91,15 @@
+         if withoutRomfs && romfsKind == "full" {
+             t = max(0, t - romfs)
+             n = max(0, n - romfs)
+-        } else if withoutRomfs && romfsKind == "descriptor2" {
++        } else if withoutRomfs && needsImage {
+             // the index stays out of the IPA; the full image is written beside it (`Exports/<game>/RomFS.img`) for the player to import
+             t = max(0, t - romfs)
+             n = max(0, n - romfs) + romfsImageLen
+-        } else if embedding, romfsKind == "descriptor2" {
++        } else if embedding && needsImage {
+             let extra = max(0, romfsImageLen - romfs)
+             // the temporary full image is written first, then copied into the archive: both exist at once
+             t += extra
+-            n += extra * 2
++            n += extra + romfsImageLen
+         }
+         if (withoutRomfs || embedding) && romfsKind == "descriptor2" {
+             // the add-ons are then written whole (no container needed): a temporary image each, then its copy in the archive
+@@ -223,7 +229,7 @@
+                     notes.append(String(localized: "RomFS.img n'a pas pu être placé dans le dossier d'export : utilise « Enregistrer RomFS.img »."))
+                 }
+             }
+-        } else if romfs == nil {
++        } else if romfs == nil && writtenByExport(romfsDest) {
+             try? fm.removeItem(at: romfsDest)
+         }
+         var packOut: URL?
+@@ -405,9 +411,10 @@
+         cancelFlag = sessionCancel
+         let sink = Sink(self)
+         let kind = plan?.romfsKind ?? ""
+-        let didOmitRomfs = withoutRomfs && (kind == "full" || kind == "descriptor2")
++        let needsImage = ForgeRules.ImageMode(kind).needsImage
++        let didOmitRomfs = withoutRomfs && (kind == "full" || needsImage)
+         let folder = Self.companionDir(for: game)
+-        let besideImage = withoutRomfs && kind == "descriptor2" ? folder.appendingPathComponent("RomFS.img") : nil
++        let besideImage = withoutRomfs && needsImage ? folder.appendingPathComponent("RomFS.img") : nil
+         // a game whose RomFS.img is already a full image: linked into the folder once the IPA is written
+         let linkRomfs = withoutRomfs && kind == "full" ? Engine.documents.appendingPathComponent("extract/RomFS.img") : nil
+         Task.detached(priority: .userInitiated) { [self] in
+@@ -431,13 +438,12 @@
+                 withExtendedLifetime(sink) {}
+             }
+             // the full image: into the IPA (`embed`), or beside it as the RomFS.img the exported app imports (`withoutRomfs`)
+-            let imagePath: URL? = besideImage ?? (embed && kind == "descriptor2" ? tmpImage : nil)
++            let imagePath: URL? = (embed || withoutRomfs) && needsImage ? tmpImage : nil
+             if let imagePath {
+                 try? FileManager.default.createDirectory(at: imagePath.deletingLastPathComponent(), withIntermediateDirectories: true)
+                 try? FileManager.default.removeItem(at: imagePath)
+                 await MainActor.run { self.phase = String(localized: "image complète des fichiers du jeu"); _ = Engine.loadDirectKeys(reason: "export") }
+                 if sessionCancel.isSet {
+-                    if let besideImage { Self.discardCompanion(besideImage) }
+                     await MainActor.run { self.finish(failure: String(localized: "export annulé")) }
+                     return
+                 }
+@@ -447,14 +453,12 @@
+                                                     o.raw.progress, o.raw.progress_user, &buf, 2048)
+                 if r != 0 {
+                     let why = String(cString: buf)
+-                    if let besideImage { Self.discardCompanion(besideImage) }
+                     await MainActor.run { self.finish(failure: why.isEmpty ? String(localized: "image complète impossible (\(r))") : why) }
+                     return
+                 }
+                 full = imagePath
+             }
+             if sessionCancel.isSet {
+-                if let besideImage { Self.discardCompanion(besideImage) }
+                 await MainActor.run { self.finish(failure: String(localized: "export annulé")) }
+                 return
+             }
+@@ -478,12 +482,27 @@
+             let wroteIPA = code == 0 && report.split(separator: "\n").contains { $0.hasPrefix("ipa=") }
+             var companions: (romfs: URL?, pack: URL?, notes: [String]) = (nil, nil, [])
+             if wroteIPA {
+-                companions = await Self.writeCompanions(game: game, folder: folder, romfs: besideImage, linkRomfsFrom: linkRomfs,
++                // Preserve an earlier image on failure or cancellation during conversion.
++                if let besideImage, !sessionCancel.isSet {
++                    do {
++                        let fm = FileManager.default
++                        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
++                        if fm.fileExists(atPath: besideImage.path) {
++                            _ = try fm.replaceItemAt(besideImage, withItemAt: tmpImage)
++                        } else {
++                            try fm.moveItem(at: tmpImage, to: besideImage)
++                        }
++                    } catch {
++                        await MainActor.run { self.finish(failure: "Не удалось сохранить RomFS.img. " + error.localizedDescription) }
++                        return
++                    }
++                }
++                if !sessionCancel.isSet {
++                    companions = await Self.writeCompanions(game: game, folder: folder, romfs: besideImage, linkRomfsFrom: linkRomfs,
+                                                         shaders: withoutShaders) { p in
+-                    DispatchQueue.main.async { [weak self] in self?.phase = p }
++                        DispatchQueue.main.async { [weak self] in self?.phase = p }
++                    }
+                 }
+-            } else if let besideImage {
+-                Self.discardCompanion(besideImage)
+             }
+             // « Annuler l'export » during the files beside the IPA: nothing of this export stays
+             if wroteIPA && sessionCancel.isSet {
+--- a/ios-app/HyperCore/Library/ExportSheet.swift
++++ b/ios-app/HyperCore/Library/ExportSheet.swift
+@@ -159,7 +159,7 @@
+         let overSideload = t.total > sideloadLimit
+ 
+         let appBytes = max(0, plan.app)
+-        let romfsBytes = (withoutRomfs && plan.canOmitRomfs) ? 0 : (embed && plan.romfsKind == "descriptor2" ? plan.romfsImageLen : plan.romfs)
++        let romfsBytes = (withoutRomfs && plan.canOmitRomfs) ? 0 : (embed && plan.needsImage ? plan.romfsImageLen : plan.romfs)
+         let gameBytes = max(0, plan.game + romfsBytes)
+         let shadersBytes = withoutShaders ? 0 : max(0, plan.shaders)
+         let sum = max(1, appBytes + gameBytes + shadersBytes)
+@@ -438,7 +438,7 @@
+         let with = plan.totals(embedding: embed, withoutShaders: false, withoutRomfs: withoutRomfs).total
+         let without = plan.totals(embedding: embed, withoutShaders: true, withoutRomfs: withoutRomfs).total
+         // a DirectArchive game's IPA only loses its small index: « sans » spares the image only when it would have been embedded
+-        let romfsSaved = plan.romfsKind == "descriptor2" ? (embed ? plan.romfsImageLen : 0) : plan.romfs
++        let romfsSaved = plan.needsImage ? (embed ? plan.romfsImageLen : 0) : plan.romfs
+ 
+         return VStack(alignment: .leading, spacing: 12) {
+             SectionLabel(title: "Options du paquet")
+@@ -453,7 +453,7 @@
+                         Spacer()
+                         badge(byteText(plan.romfsImageLen), tint: palette.bright)
+                     }
+-                case "descriptor2":
++                case "descriptor1", "descriptor2":
+                     Toggle(isOn: $embed) {
+                         VStack(alignment: .leading, spacing: 2) {
+                             HStack(spacing: 6) {
+@@ -462,9 +462,7 @@
+                                     .foregroundStyle(Theme.text)
+                                 badge(embed ? byteText(plan.romfsImageLen) : "DirectArchive", tint: Theme.muted)
+                             }
+-                            Text(embed
+-                                 ? "Image complète autonome copiée dans l'IPA (sans prod.keys)."
+-                                 : "Index léger seul : place le jeu et prod.keys dans l'app exportée.")
++                            Text(romfsToggleText(plan))
+                                 .font(Theme.body(11))
+                                 .foregroundStyle(Theme.dim)
+                                 .fixedSize(horizontal: false, vertical: true)
+@@ -472,19 +470,6 @@
+                     }
+                     .toggleStyle(SwitchToggleStyle(tint: palette.bright))
+                     .accessibilityIdentifier("export-embed-toggle")
+-                case "descriptor1":
+-                    VStack(alignment: .leading, spacing: 3) {
+-                        HStack {
+-                            Text("Fichiers du jeu")
+-                                .font(Theme.body(14, .medium))
+-                                .foregroundStyle(Theme.text)
+-                            Spacer()
+-                            badge("DirectArchive · .nup", tint: Theme.muted)
+-                        }
+-                        Text("Place \(plan.containers.first ?? String(localized: "le .nup")) dans les Documents de l'app exportée.")
+-                            .font(Theme.body(11))
+-                            .foregroundStyle(Theme.dim)
+-                    }
+                 default:
+                     EmptyView()
+                 }
+@@ -568,13 +553,15 @@
+     /// The plan is asked as a reference export: with « Sans RomFS.img » on for a .nsp/.xci game, its « placez son conteneur
+     /// (et prod.keys) » warning no longer applies (the exported app then asks only for RomFS.img).
+     private func shownWarnings(_ plan: ExportPlanInfo) -> [String] {
+-        guard withoutRomfs, plan.romfsKind == "descriptor2" else { return plan.warnings }
+-        return plan.warnings.filter { !$0.contains("prod.keys") }
++        (withoutRomfs || embed) ? plan.imageWarnings : plan.warnings
+     }
+ 
+     private func romfsToggleText(_ plan: ExportPlanInfo) -> String {
+         let folder = ExportedGame.companionFolderName(name: game.name, titleId: game.id)
+-        switch (withoutRomfs, plan.romfsKind == "descriptor2") {
++        if plan.romfsKind == "descriptor1" && !withoutRomfs && !embed {
++            return "В IPA только указатель. Для запуска потребуется исходный NUP."
++        }
++        switch (withoutRomfs, plan.needsImage) {
+         case (true, true):
+             return String(localized: "RomFS.img complet écrit dans Exports/\(folder)/ : importe-le dans l'app exportée, sans le jeu ni prod.keys.")
+         case (true, false):
+@@ -841,8 +828,8 @@
+         if !(export.plan?.canOmitRomfs ?? false) {
+             withoutRomfs = false
+         }
+-        if let p = export.plan, p.romfsKind == "descriptor2", !embed, p.romfsImageLen <= embedDefaultLimit, !didDefault {
+-            embed = p.romfsImageLen <= embedDefaultLimit && Engine.keysPresent
++        if let p = export.plan, p.needsImage, !embed, p.romfsImageLen <= embedDefaultLimit, !didDefault {
++            embed = p.romfsKind == "descriptor1" || Engine.keysPresent
+         }
+         didDefault = true
+         // RomFS first: leaving the game's files out may be enough to fit, and the shaders then stay in the IPA
+@@ -853,7 +840,7 @@
+             }
+             // a DirectArchive game not embedded would otherwise ship as a reference (the .nsp/.xci and prod.keys in the exported app):
+             // with the keys here, write its RomFS.img beside the IPA instead, the only file the exported app then asks for
+-            if p.romfsKind == "descriptor2" && !embed && Engine.keysPresent {
++            if p.needsImage && !embed && (p.romfsKind == "descriptor1" || Engine.keysPresent) {
+                 withoutRomfs = true
+             }
+         }

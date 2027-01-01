@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Quick export always requests shaders and a complete RomFS. The engine's regular
-/// export sheet remains available for split data and referenced NUP containers.
+/// The same two data layouts for installed images, NRO/NUP and DirectArchive games.
 struct ForgeExport: View {
     let game: GameEntry
     var classicTarget: ClassicTarget? = nil
@@ -12,6 +11,8 @@ struct ForgeExport: View {
     @State private var signing: ExportSettings.Signing = .adhoc
     @State private var loading = true
     @State private var advanced = false
+    @State private var keepData = true
+    private var separate: Bool { classicTarget == nil && !keepData && writer.plan?.canOmitRomfs == true }
     @State private var approveReplace = false
     @State private var receipt: ForgeRules.Receipt?
     @State private var available: Int64 = 0
@@ -64,8 +65,8 @@ struct ForgeExport: View {
         .sheet(isPresented: $advanced, onDismiss: { Task { await load() } }) {
             ExportSheet(game: game)
         }
-        .confirmationDialog("Заменить предыдущий IPA этой игры?", isPresented: $approveReplace, titleVisibility: .visible) {
-            Button("Заменить IPA", role: .destructive) { start(replace: true) }
+        .confirmationDialog("Заменить предыдущий экспорт этой игры?", isPresented: $approveReplace, titleVisibility: .visible) {
+            Button("Заменить файлы", role: .destructive) { start(replace: true) }
             Button("Отмена", role: .cancel) {}
         }
     }
@@ -85,12 +86,15 @@ struct ForgeExport: View {
             return
         }
         guard let error = blocker(p, free: Engine.freeBytes) else {
-            if !replace && FileManager.default.fileExists(atPath: p.ipa) {
+            let companion = IPAExport.companionDir(for: game).appendingPathComponent("RomFS.img")
+            if !replace && (FileManager.default.fileExists(atPath: p.ipa) ||
+                            (separate && FileManager.default.fileExists(atPath: companion.path))) {
                 approveReplace = true
                 return
             }
             issue = nil
-            writer.start(game: game, signing: signing, embed: p.romfsKind == "descriptor2" || p.romfsKind == "descriptor1")
+            writer.start(game: game, signing: signing, embed: !separate && ForgeRules.ImageMode(p.romfsKind).needsImage,
+                         withoutRomfs: separate)
             return
         }
         issue = error
@@ -106,28 +110,40 @@ struct ForgeExport: View {
             if p.romfsImageLen <= 0 { return "Не удалось определить размер полного образа." }
         case .stored: break
         }
-        if !ForgeRules.enoughSpace(free: free, needed: p.totals(embedding: true).needed) {
+        if !ForgeRules.enoughSpace(free: free, needed: p.totals(embedding: !separate, withoutRomfs: separate).needed) {
             return "Для временных файлов и IPA требуется больше места. Освободи память и обнови расчёт."
         }
         return nil
     }
 
     @ViewBuilder private func planView(_ p: ExportPlanInfo) -> some View {
-        let sizes = p.totals(embedding: true)
+        let sizes = p.totals(embedding: !separate, withoutRomfs: separate)
+        if classicTarget == nil && p.canOmitRomfs {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Оставить файлы игры в IPA", isOn: $keepData)
+                    .onChange(of: keepData) { _, _ in issue = nil }
+                Text(separate ? "Получишь IPA и RomFS.img. После установки выбери образ в игре."
+                              : "Понадобится только IPA. Данные основной игры будут внутри.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }.forgeCard()
+        }
         VStack(spacing: 12) {
+            if separate {
+                LabeledContent("RomFS.img", value: byteText(p.romfsKind == "full" ? p.romfs : p.romfsImageLen))
+            }
             LabeledContent("Файл IPA, примерно", value: byteText(sizes.total))
             LabeledContent("Нужно при сборке", value: byteText(sizes.needed))
             LabeledContent("Свободно", value: byteText(available))
         }.font(.subheadline.monospacedDigit()).forgeCard()
         if p.romfsKind == "descriptor1" {
-            Text("Данные из NUP войдут в IPA. Файл NUP нужен до конца экспорта.").font(.subheadline)
+            Text("Сохрани исходный NUP до конца экспорта.").font(.subheadline)
         }
         if sizes.total > 4 << 30 {
             Text("Размер больше 4 ГБ. Установщик должен поддерживать ZIP64.").foregroundStyle(.orange)
         }
         Text("IPA без подписи. При установке подпиши приложение и вложенные библиотеки.")
             .font(.footnote).foregroundStyle(.secondary)
-        ForEach(Array(p.warnings.enumerated()), id: \.offset) { row in
+        ForEach(Array(p.imageWarnings.enumerated()), id: \.offset) { row in
             Text(ForgeRussian.display(row.element)).font(.footnote).foregroundStyle(.orange)
         }
         if let reason = blocker(p, free: available) {
@@ -135,7 +151,7 @@ struct ForgeExport: View {
             Button("Обновить расчёт") { Task { await load() } }
         } else {
             Button { start() } label: {
-                Label("Собрать IPA с данными", systemImage: "shippingbox.fill")
+                Label(separate ? "Экспортировать IPA и RomFS.img" : "Экспортировать IPA", systemImage: "shippingbox.fill")
                     .frame(maxWidth: .infinity, minHeight: 36)
             }.buttonStyle(.borderedProminent).disabled(chain.running)
         }
@@ -156,15 +172,25 @@ struct ForgeExport: View {
             switch receipt {
             case nil: ProgressView("Читаем манифест IPA…")
             case .complete: Label("Образ и шейдеры внутри IPA", systemImage: "checkmark.seal.fill").foregroundStyle(.mint)
+            case .separate: Label("IPA и RomFS.img готовы", systemImage: "checkmark.seal.fill").foregroundStyle(.mint)
+            case .invalidCompanion: Text("Не удалось проверить RomFS.img. Повтори экспорт.").foregroundStyle(.orange)
             case .externalData: Text("Манифест указывает на внешние данные. Сохрани исходные файлы.").foregroundStyle(.orange)
-            case .missingShaders: Text("Данные игры внутри IPA. Готовые шейдеры не подтверждены.").foregroundStyle(.orange)
+            case .missingShaders: Text("Готовые шейдеры не подтверждены.").foregroundStyle(.orange)
             case .mismatch, .unreadable: Text("Не удалось подтвердить игру в архиве. Повтори экспорт перед установкой.").foregroundStyle(.orange)
             }
             Text(file.lastPathComponent).bold().textSelection(.enabled)
             Text("Файлы → NXForgeGG → Exports" + (classicTarget.map { " → " + $0.folder } ?? "") + " · " + byteText(writer.resultSize))
-            if receipt == .complete || receipt == .externalData || receipt == .missingShaders {
-                ShareLink(item: file) { Label("Сохранить или открыть в…", systemImage: "square.and.arrow.up") }
+            if receipt == .complete || receipt == .separate || receipt == .externalData || receipt == .missingShaders {
+                ShareLink(item: file) { Label("Поделиться IPA", systemImage: "square.and.arrow.up") }
                     .buttonStyle(.borderedProminent)
+                if separate, let image = writer.resultRomfs {
+                    Text("NXForgeGG → " + image.path.replacingOccurrences(of: Engine.documents.path + "/", with: ""))
+                        .font(.footnote).textSelection(.enabled)
+                    ShareLink(item: image) { Label("Поделиться RomFS.img", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(.bordered)
+                    Text("Установи IPA и выбери этот RomFS.img при запуске. Можно также положить его в корень папки установленной игры в «Файлах».")
+                        .font(.footnote)
+                }
             }
             ForEach(Array(writer.resultNotes.enumerated()), id: \.offset) { entry in
                 Text(ForgeRussian.display(entry.element)).font(.footnote).foregroundStyle(.secondary)
@@ -172,12 +198,14 @@ struct ForgeExport: View {
         }.task(id: file) {
             let expected = game.id
             let classic = classicTarget
+            let split = separate
+            let image = writer.resultRomfs
             receipt = await Task.detached(priority: .userInitiated) {
                 let info = IPAManifest.read(file)
                 if let classic, info?["engine"] != "classic-vk" || info?["minimum_os"] != classic.rawValue {
                     return ForgeRules.Receipt.mismatch
                 }
-                return ForgeRules.inspect(info, expected: expected)
+                return ForgeRules.inspect(info, expected: expected, separate: split, image: image)
             }.value
         }
     }

@@ -51,3 +51,53 @@ precondition(ClassicTarget.resolve(ForgeRange(13,13,16,16)) == .ios16)
 precondition(ClassicTarget.resolve(ForgeRange(13,13,26,17)) == .ios17)
 precondition(!ForgeRange(13,13,26,26).supported)
 precondition(ClassicTarget.ios16.folder != ClassicTarget.ios17.folder)
+
+// Verify the split receipt against the actual companion. A reference or a
+// truncated file must never appear as a successful self-contained export.
+let splitManifest = ["title_id":"0123ABCD", "romfs":"absent", "romfs_omitted_bytes":"56", "shaders":"present"]
+func splitAudit(_ fields: [String:String] = [:]) -> ForgeRules.Receipt {
+    ForgeRules.inspect(splitManifest.merging(fields) { _, new in new }, expected: "0123abcd",
+                       separate: true, image: sample)
+}
+var image = Data("DMROMFS1".utf8)
+for value in [UInt64(32), 24, 1] {
+    withUnsafeBytes(of: value.littleEndian) { image.append(contentsOf: $0) }
+}
+image.append(Data(count: 24))
+try image.write(to: sample)
+precondition(splitAudit() == .separate)
+precondition(splitAudit(["shaders":"none"]) == .missingShaders)
+precondition(splitAudit(["title_id":"1234"]) == .mismatch)
+precondition(splitAudit(["containers":"ext.nup"]) == .externalData)
+precondition(splitAudit(["romfs":"full"]) == .invalidCompanion)
+precondition(splitAudit(["romfs_omitted_bytes":"55"]) == .invalidCompanion)
+precondition(ForgeRules.inspect(splitManifest, expected:"0123abcd", separate:true) == .invalidCompanion)
+for index in [7, 8, 16, 24] {
+    var damaged = image
+    damaged[index] = index == 7 ? 50 : 255
+    try damaged.write(to: sample)
+    precondition(splitAudit() == .invalidCompanion)
+}
+try Data(image.dropLast()).write(to: sample)
+precondition(splitAudit() == .invalidCompanion)
+try FileManager.default.removeItem(at: sample)
+precondition(splitAudit() == .invalidCompanion)
+print("Split IPA manifest and RomFS.img checks passed")
+
+#if FORGE_EXPORT_PLAN
+for kind in ["descriptor1", "descriptor2", "full"] {
+    var plan = ExportPlanInfo(parsing: "romfs_kind=\(kind)\nromfs_image_len=400\nromfs=40\ntotal=240\nneeded=340")
+    precondition(plan.canOmitRomfs)
+    if kind == "full" {
+        precondition(plan.totals(embedding: true) == (240, 340))
+        precondition(plan.totals(embedding: false, withoutRomfs: true) == (200, 300))
+    } else {
+        precondition(plan.totals(embedding: true) == (600, 1100))
+        precondition(plan.totals(embedding: false, withoutRomfs: true) == (200, 700))
+        precondition(plan.totals(embedding: false) == (240, 340))
+        plan.warnings = ["le jeu n'est pas dans l'IPA : placez game.nup", "keep"]
+        precondition(plan.imageWarnings == ["keep"])
+    }
+}
+print("NUP, NSP/XCI and full image export plans passed")
+#endif
