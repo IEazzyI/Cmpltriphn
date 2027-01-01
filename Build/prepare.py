@@ -102,6 +102,31 @@ def port_native(base):
         forge_ipc: [None; 2],
         patch_front: Vec::new(),""")
     sites = rewrite.parent/"sites.rs"
+    replace_once(sites, "            patch_front: Vec::new(),", """            forge_libnx: false,
+            forge_ipc: [None; 2],
+            patch_front: Vec::new(),""")
+    replace_once(sites, "    fn minimal_rw<'o>(opts: &'o Options) -> Rw<'o> {", """    #[test]
+    fn forge_libnx_svc_routing() {
+        let opts = Options::default();
+        let ins = dis(0xd40003e1, 0x100).unwrap();
+        let mut regular = minimal_rw(&opts);
+        let pc = site_gate(&mut regular, &ins, "svc", 0x1f).unwrap();
+        assert_eq!(pc, regular.patch_off);
+        assert_eq!(regular.forge_ipc, [None; 2]);
+        let mut port = minimal_rw(&opts);
+        port.forge_libnx = true;
+        site_gate(&mut port, &ins, "svc", 1).unwrap();
+        assert_eq!(port.forge_ipc, [None; 2]);
+        let handler = port.here();
+        for arg in [0x1f, 0x21, 0x16] {
+            let start = site_gate(&mut port, &ins, "svc", arg).unwrap();
+            assert_eq!(port.forge_ipc, [Some(handler), None]);
+            assert!(start > handler);
+        }
+        assert_eq!(port.gates.len(), 4); // fallback handles still reach the host
+    }
+
+    fn minimal_rw<'o>(opts: &'o Options) -> Rw<'o> {""")
     replace_once(sites, """pub fn site_gate(rw: &mut Rw, ins: &Ins, kind: &'static str, arg: i64) -> Res<i64> {
     let start = rw.here();""", """pub fn site_gate(rw: &mut Rw, ins: &Ins, kind: &'static str, arg: i64) -> Res<i64> {
     let start = if rw.forge_libnx && kind == "svc" && matches!(arg, 0x1f | 0x21 | 0x16) {
