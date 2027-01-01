@@ -748,6 +748,20 @@ enum ForgePort {
                 name = url.deletingPathExtension().lastPathComponent
             }
             id = try loadPort(url, workspace: workspace, tree: &tree)
+            // A single NRO picked in Files must not lose adjacent assets.
+            // Restrict to conventional resource names so unrelated games in
+            // the same directory are not silently added to this package.
+            let parent = url.deletingLastPathComponent()
+            let found = try index(parent, target: target, search: false)
+            if let entry = found.ports.first(where: {
+                $0.url.standardizedFileURL == url.standardizedFileURL
+            }) {
+                try visitResources(parent, target: target, found: found,
+                                   entry: entry.path, exe: url,
+                                   scope: resources ?? .matched) { rel, part in
+                    try tree.add(rel, part)
+                }
+            }
         } else {
             let found = try index(url, target: target, search: search)
             let mains = found.mains, ports = found.ports
