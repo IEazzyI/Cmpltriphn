@@ -54,7 +54,7 @@ const EXPORTS: [&str; 9] = [
 const HOST_MOD: usize = 0x60;
 fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
     let orig = word(b,4) as usize;
-    if orig < 128 || orig + 28 > b.len() || storage < 0 || storage & 7 != 0 {
+    if orig < 128 || orig + 28 > b.len() || storage < 128 || storage & 7 != 0 {
         return Err(Fail::new("libnx: invalid module layout"));
     }
     let at = |buf: &Vec<u8>| start + buf.len() as i64;
@@ -90,7 +90,7 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
     while area.len() % 8 != 0 { area.push(0); }
     let mut header = [0u8;32];
     header[..4].copy_from_slice(b"MOD0");
-    for (i, addr) in [(4,dyn_addr),(8, storage),(12,storage+8)] {
+    for (i, addr) in [(4,dyn_addr),(8, storage-128),(12,storage+8)] {
         let relative = i32::try_from(addr - HOST_MOD as i64).map_err(|_| Fail::new("libnx: module too large"))?;
         header[i..i+4].copy_from_slice(&relative.to_le_bytes());
     }
@@ -102,7 +102,7 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
 pub fn link(rw: &mut Rw<'_>) -> Res<()> {
     let slot = (rw.data_end-8) & !7;
     emit(&mut rw.img.b, &mut rw.patch_front, rw.patch_off, slot)?;
-    rw.say("NXForgeGG: libnx CRT startup, guest-owned relocation and initialization");
+    rw.say("NXForgeGG: libnx CRT startup with SM/CMIF sessions and guest-owned relocation");
     Ok(())
 }
 
@@ -151,4 +151,66 @@ mod tests {
             }
         }
     }
+}
+
+// The C handler has no external references, floating-point operations or
+// platform calls. Keep one copy per reachable patch area. Guest code can
+// reach either area on a large NRO, but they share one session table.
+const SM: &[u8] = include_bytes!("forge_sm.bin");
+const FRAME: i64 = 176;
+pub const EXTRA_BSS: i64 = 144;
+fn restore(rw: &mut Rw<'_>) {
+    rw.emit(asm::ldrx(9, 31, 20));
+    rw.emit(0xd51b_4209); // msr nzcv, x9
+    for i in (0..18u32).step_by(2) {
+        rw.emit(asm::ldp(i, i+1, 31, i as i64 * 8));
+    }
+    rw.emit(asm::ldp(29, 30, 31, 144));
+    rw.emit(asm::addi(31, 31, FRAME as u32, 0));
+}
+
+pub fn ipc_site(rw: &mut Rw<'_>, svc: u32, resume: i64) -> Res<i64> {
+    let side = rw.in_back as usize;
+    let handler = match rw.forge_ipc[side] {
+        Some(pc) => pc,
+        None => {
+            let pc = rw.here();
+            for w in SM.chunks_exact(4) {
+                rw.emit(u32::from_le_bytes(w.try_into().unwrap()));
+            }
+            rw.forge_ipc[side] = Some(pc);
+            pc
+        }
+    };
+    let start = rw.here();
+    rw.emit(asm::subi(31, 31, FRAME as u32, 0));
+    for i in (0..18u32).step_by(2) {
+        rw.emit(asm::stp(i, i+1, 31, i as i64 * 8));
+    }
+    rw.emit(asm::stp(29, 30, 31, 144));
+    rw.emit(0xd53b_4209); // mrs x9, nzcv
+    rw.emit(asm::strx(9, 31, 20));
+    rw.emit(asm::addi(0, 31, 0, 0)); // register frame
+    rw.emit(asm::mrs_tpidrro(1));
+    rw.emit_slot_addr(1, 9, crate::rewriter::KEY_KTLR)?;
+    rw.emit(asm::ldrx(1, 1, 0)); // libnx armGetTls(): guest TPIDRRO_EL0
+    let state = ((rw.data_end - 8) & !7) - 128;
+    rw.emit(asm::adrp(2, rw.here(), state)?);
+    rw.emit(asm::addi(2, 2, (state & 4095) as u32, 0));
+    rw.emit(0x5280_0003 | (svc << 5)); // movz w3, svc
+    rw.emit(asm::adrp(4, rw.here(), 0)?);
+    rw.emit(asm::bl(rw.here(), handler)?);
+    // Return nonzero for a handled operation. Otherwise restore the complete
+    // original call and fall through to the existing host gate.
+    let branch = rw.here();
+    rw.emit(0);
+    restore(rw);
+    rw.emit_bx(resume)?;
+    let fallback = rw.here();
+    let cbz = asm::cbnzw(0, branch, fallback)? ^ 0x0100_0000;
+    let pos = (branch - rw.patch_base()) as usize;
+    let area = if rw.in_back { &mut rw.patch_back } else { &mut rw.patch_front };
+    area[pos..pos+4].copy_from_slice(&cbz.to_le_bytes());
+    restore(rw);
+    Ok(start)
 }

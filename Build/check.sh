@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cc -std=c11 -Wall -Wextra -Werror -O2 Tests/SMChecks.c -o "$RUNNER_TEMP/sm-checks"
+"$RUNNER_TEMP/sm-checks"
 swiftc .engine/ios-app/HyperCore/Library/TouchLayoutLogic.swift App/ForgeButtons.swift App/ForgePolicy.swift Tests/ButtonChecks.swift -o "$RUNNER_TEMP/button-checks"
 "$RUNNER_TEMP/button-checks"
 swiftc App/ForgePort.swift Tests/PortChecks.swift -o "$RUNNER_TEMP/port-checks"

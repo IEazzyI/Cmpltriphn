@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.1"
+VERSION = "0.16.2"
 
 
 def replace_once(path, old, new):
@@ -19,9 +19,55 @@ def replace_once(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def compile_sm(out):
+    """Emit one freestanding ARM64 function, never a linked host binary."""
+    import struct
+    import tempfile
+    with tempfile.TemporaryDirectory() as work:
+        obj = Path(work)/"sm.o"
+        subprocess.run(["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios16.0",
+                        "-std=c11", "-O2", "-ffreestanding", "-fno-builtin", "-fno-jump-tables",
+                        "-fno-stack-protector", "-fno-unwind-tables", "-mgeneral-regs-only",
+                        "-mno-outline-atomics", "-c", str(ROOT/"Build/forge_sm.c"), "-o", str(obj)], check=True)
+        data = obj.read_bytes()
+    magic, cpu, _, kind, commands = struct.unpack_from("<5I", data)
+    if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 1):
+        raise RuntimeError("Expected an arm64 Mach-O object")
+    pc = 32
+    code = None
+    symbols = None
+    for _ in range(commands):
+        cmd, size = struct.unpack_from("<II", data, pc)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            count, = struct.unpack_from("<I", data, pc+64)
+            for i in range(count):
+                at = pc+72+i*80
+                if data[at:at+16].rstrip(b"\0") != b"__text":
+                    continue
+                addr, length, offset, _, _, relocs = struct.unpack_from("<QQIIII", data, at+32)
+                if code is not None or addr or relocs or not 4 <= length <= 32768 or length % 4:
+                    raise RuntimeError(f"Unexpected SM section layout or {relocs} unresolved relocations")
+                code = data[offset:offset+length]
+                if len(code) != length:
+                    raise RuntimeError("Truncated SM handler")
+        elif cmd == 2:  # LC_SYMTAB
+            symbols = struct.unpack_from("<4I", data, pc+8)
+        pc += size
+    if not code or not symbols:
+        raise RuntimeError("Missing SM code or symbols")
+    symoff, count, strings, _ = symbols
+    for i in range(count):
+        index, typ, section, _, value = struct.unpack_from("<IBBHQ", data, symoff+16*i)
+        if data[strings+index:].split(b"\0",1)[0] == b"_forge_sm" and section == 1 and typ == 15 and value == 0:
+            out.write_bytes(code)
+            print("Verified libnx SM handler:", len(code), "bytes, no external relocations")
+            return
+    raise RuntimeError("Unexpected SM entry point")
+
+
 def port_native(base):
     crates = base/"crates"
-    for target, module in (("ffi", "forge_image"), ("rewrite", "forge_start"), ("shadersplit", "forge_dksh")):
+    for target, module in (("ffi", "forge_image"), ("rewrite", "forge_start"), ("pipeline", "forge_heap"), ("shadersplit", "forge_dksh")):
         path = crates/("ibuilder-" + target)/"src"
         shutil.copyfile(ROOT/"Build"/(module+".rs"), path/(module+".rs"))
         with (path/"lib.rs").open("a") as f:
@@ -44,16 +90,31 @@ def port_native(base):
 """ + src[a:b])
     rewrite = crates/"ibuilder-rewrite/src/rewriter.rs"
     replace_once(rewrite, "    let bss = module.bss as i64;", """    let libnx = crate::forge_start::detect(name, file, &module.image)?;
-    let bss = module.bss as i64 + if libnx { 16 } else { 0 };""")
+    let bss = module.bss as i64 + if libnx { crate::forge_start::EXTRA_BSS } else { 0 };""")
     replace_once(rewrite, "    rw.run()?;\n    rw.finish()", """    rw.run()?;
     if libnx { crate::forge_start::link(&mut rw)?; }
     rw.finish()""")
+    compile_sm(rewrite.parent/"forge_sm.bin")
+    replace_once(rewrite, "    pub patch_front: Vec<u8>,", """    pub forge_libnx: bool,
+    pub forge_ipc: [Option<i64>; 2],
+    pub patch_front: Vec<u8>,""")
+    replace_once(rewrite, "        patch_front: Vec::new(),", """        forge_libnx: libnx,
+        forge_ipc: [None; 2],
+        patch_front: Vec::new(),""")
+    sites = rewrite.parent/"sites.rs"
+    replace_once(sites, """pub fn site_gate(rw: &mut Rw, ins: &Ins, kind: &'static str, arg: i64) -> Res<i64> {
+    let start = rw.here();""", """pub fn site_gate(rw: &mut Rw, ins: &Ins, kind: &'static str, arg: i64) -> Res<i64> {
+    let start = if rw.forge_libnx && kind == "svc" && matches!(arg, 0x1f | 0x21 | 0x16) {
+        crate::forge_start::ipc_site(rw, arg as u32, ins.address + 4)?
+    } else { rw.here() };""")
+    replace_once(crates/"ibuilder-pipeline/src/boot.rs", "    apply_heap_check(ctx);",
+                 "    apply_heap_check(ctx);\n    crate::forge_heap::ensure(ctx);")
     pipeline = crates/"ibuilder-pipeline/src/rewrite.rs"
     replace_once(pipeline, "    h.update(version.as_bytes());", r"""    h.update(version.as_bytes());
     if src.file_name().and_then(|s| s.to_str()) == Some("main") {
         let mut hdr = [0u8; 20];
         if fs::File::open(src)?.read_exact(&mut hdr).is_ok() && &hdr[16..] == b"NRO0" {
-            h.update(b"\0forge-libnx-v1");
+            h.update(b"\0forge-libnx-v2-sm");
         }
     }""")
     split = crates/"ibuilder-shadersplit/src"

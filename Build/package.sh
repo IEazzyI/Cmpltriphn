@@ -34,7 +34,7 @@ if [[ -f "$SRC/crates/ibuilder-ffi/src/forge_image.rs" ]]; then
         "$OUT/port-fixture"
         test -s "$FORGE_NUP_FIXTURE"
         cd "$SRC"
-        RUSTUP_TOOLCHAIN="${RUST}" cargo test --locked --lib -p ibuilder-ffi -p ibuilder-rewrite -p ibuilder-shadersplit -- forge_
+        RUSTUP_TOOLCHAIN="${RUST}" cargo test --locked --lib -p ibuilder-ffi -p ibuilder-rewrite -p ibuilder-shadersplit -p ibuilder-pipeline -- forge_
     )
 fi
 python3 Build/prepare.py ui "$SRC"
