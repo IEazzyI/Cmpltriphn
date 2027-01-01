@@ -46,6 +46,20 @@ import Darwin
             if i == 0 { precondition(data == d) }
             if i == 2 { precondition(data == payload) }
         }
+        // Importing one NRO file must retain its adjacent game data,
+        // without pulling in random sibling files or another executable.
+        let standalone = tmp.appendingPathComponent("Standalone")
+        let resources = standalone.appendingPathComponent("assets")
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        let selectedNRO = standalone.appendingPathComponent("Solo.nro")
+        try d.write(to: selectedNRO)
+        try payload.write(to: standalone.appendingPathComponent("resource.bin"))
+        try payload.write(to: resources.appendingPathComponent("texture.dat"))
+        try payload.write(to: standalone.appendingPathComponent("unrelated.txt"))
+        try d.write(to: standalone.appendingPathComponent("Other.nro"))
+        let single = try ForgePort.prepare(selectedNRO, target: out)
+        precondition(single?.resourceCount == 2 && single?.resourceBytes == Int64(payload.count * 2))
+        precondition(try resourcePaths(single!.archive) == Set(["resource.bin", "assets/texture.dat"]))
         let renamed = tmp.appendingPathComponent("Renamed")
         try fm.createDirectory(at: renamed, withIntermediateDirectories: true)
         let binary = renamed.appendingPathComponent("app.bin")
