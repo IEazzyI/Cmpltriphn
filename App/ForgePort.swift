@@ -752,8 +752,10 @@ enum ForgePort {
             // Restrict to conventional resource names so unrelated games in
             // the same directory are not silently added to this package.
             let parent = url.deletingLastPathComponent()
-            let found = try index(parent, target: target, search: false)
-            if let entry = found.ports.first(where: {
+            // Some Files providers grant access to the selected file only.
+            // Keep importing the executable when sibling enumeration is denied.
+            if let found = try? index(parent, target: target, search: false),
+               let entry = found.ports.first(where: {
                 $0.url.standardizedFileURL == url.standardizedFileURL
             }) {
                 try visitResources(parent, target: target, found: found,
