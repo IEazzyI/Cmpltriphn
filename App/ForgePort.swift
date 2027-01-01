@@ -27,6 +27,10 @@ enum ForgePort {
             return try ForgePort.discover(url, target: target)
         }
 
+        func preview(_ url: URL, target: URL, selected: String, resources: ResourceScope) throws -> Inventory {
+            try ForgePort.preview(url, target: target, selected: selected, resources: resources)
+        }
+
         func prepare(_ url: URL, target: URL, selected: String? = nil,
                      search: Bool = false, resources: ResourceScope? = nil) throws -> Receipt? {
             try Task.checkCancellation()
@@ -459,6 +463,29 @@ enum ForgePort {
         return paths.filter { $0.lowercased().split(separator: "/").last == file }
     }
 
+    // A bounded summary of loose files. Keep no per-asset URL list between scans.
+    struct Inventory {
+        var count = 0
+        var bytes: Int64 = 0
+        var largest: String?
+        var largestSize: Int64 = 0
+
+        mutating func add(_ path: [String], length: Int) throws {
+            let n = Int64(length)
+            guard n >= 0, bytes <= Int64.max - n else { throw bad }
+            count += 1
+            bytes += n
+            if largest == nil || n > largestSize {
+                largest = path.joined(separator: "/")
+                largestSize = n
+            }
+        }
+
+        var summary: String {
+            String(count) + " файлов · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        }
+    }
+
     struct Index {
         typealias Item = (path: [String], url: URL)
         var mains = [Item]()
@@ -467,12 +494,25 @@ enum ForgePort {
         var candidates: [Item] { mains + ports + images }
         var paths: [String] { candidates.map { $0.path.joined(separator: "/") } }
         var hint: String?
+        var loose = Inventory()
+        var packedFile: String?
+        var portPaths: [String] { ports.map { $0.path.joined(separator: "/") }.sorted() }
+
+        func suggestedPorts(hint: String?, launcher: String?) -> [String] {
+            let matches = ForgePort.matches(portPaths, hint: hint)
+            if !matches.isEmpty { return matches }
+            guard let launcher else { return [] }
+            let parent = launcher.split(separator: "/").dropLast().map(String.init)
+            guard !parent.isEmpty else { return [] }
+            return ports.filter { $0.path.starts(with: parent) }.map { $0.path.joined(separator: "/") }.sorted()
+        }
         var nestedImages: [URL] {
             images.filter { $0.path.count > 1 }.map { $0.url }.sorted { $0.path < $1.path }
         }
     }
 
     enum ResourceScope: String, CaseIterable {
+        case package = "Папка игры"
         case tree = "Вся папка"
         case nearby = "Рядом с NRO"
         case matched = "Автоподбор"
@@ -581,10 +621,102 @@ enum ForgePort {
             } else if !internalFile && (suffix(u) != nil ||
                         (["", "bin", "dat", "nro0", "elf"].contains(ext) && hasNROHeader(u))) {
                 result.ports.append(item)
+            } else if search && !["nextnropath", "nextargv"].contains(name.lowercased()) {
+                if ["zip", "7z", "rar"].contains(ext) && result.packedFile == nil {
+                    result.packedFile = path.joined(separator: "/")
+                }
+                if let length = try u.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    try result.loose.add(path, length: length)
+                }
             }
         }
         if hints.count == 1 { result.hint = hints.first }
         return result
+    }
+
+    static func preview(_ url: URL, target: URL, selected: String, resources: ResourceScope) throws -> Inventory {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let found = try index(url, target: target, search: false)
+        guard let item = found.ports.first(where: { $0.path.joined(separator: "/") == selected }) else {
+            throw Problem("NRO больше не найден. Обнови список.")
+        }
+        var result = Inventory()
+        try visitResources(url, target: target, found: found, entry: item.path, exe: item.url, scope: resources) { rel, part in
+            try result.add(rel, length: part.length)
+        }
+        return result
+    }
+
+    // Preview and packaging must agree about roots, exclusions and RomFS paths.
+    private static func visitResources(_ url: URL, target: URL, found: Index, entry: [String], exe: URL,
+                                       scope: ResourceScope, visit: ([String], Part) throws -> Void) throws {
+        let parent = Array(entry.dropLast())
+        let ports = found.ports, mains = found.mains
+        let root: [String]
+        switch scope {
+        case .tree: root = []
+        case .package:
+            // A downloaded game often wraps an SD root: Game/switch/Port/file.nro
+            // plus Game/data. Preserve switch/ and its siblings, not Game/.
+            if let sd = parent.firstIndex(where: { $0.lowercased() == "switch" }) {
+                root = Array(parent.prefix(sd))
+            } else if mains.count + ports.count == 1 {
+                // A single unwrapped port can have bin/demo.nro and data/ side by side.
+                root = []
+            } else {
+                root = Array(parent.prefix(1))
+            }
+        case .nearby, .matched: root = parent
+        }
+        let stem = (suffix(exe).map { String(exe.lastPathComponent.dropLast($0.count)) }
+            ?? exe.deletingPathExtension().lastPathComponent).lowercased()
+        // Preserve loose resources and embedded RomFS modules, exclude other
+        // entry points and subtrees belonging to nested games.
+        let entries = Set(ports.map { $0.path })
+        let hasSiblingExeFS = mains.contains { $0.0.dropLast(2).elementsEqual(root) }
+        var otherRoots = Set<[String]>()
+        for (index, other) in (mains + ports).enumerated() where other.path != entry {
+            let dir = Array(other.0.dropLast(index < mains.count ? 2 : 1))
+            if scope == .package, let sd = dir.firstIndex(where: { $0.lowercased() == "switch" }) {
+                let bundle = Array(dir.prefix(sd))
+                if bundle.count > root.count && bundle.starts(with: root) && !parent.starts(with: bundle) {
+                    otherRoots.insert(bundle)
+                }
+            }
+            if dir.count > root.count && dir.starts(with: root) && !parent.starts(with: dir) {
+                otherRoots.insert(dir)
+            }
+        }
+        try walk(url, target: target, search: false) { path, u, _ in
+            guard !entries.contains(path), path.starts(with: root) else { return }
+            if !otherRoots.isEmpty && (root.count..<path.count).contains(where: {
+                otherRoots.contains(Array(path.prefix($0)))
+            }) { return }
+            var rel = Array(path.dropFirst(root.count))
+            if scope == .matched, let first = rel.first?.lowercased() {
+                let dirs = ["romfs", ".nrr", "assets", "data", "resources", "res", "gamedata", stem]
+                let loose = ["pak", "obb", "wad", "pck", "rpa", "vpk", "bundle"]
+                let named = first.hasPrefix(stem + ".")
+                let known = ["data.bin", "data.dat", "resource.bin", "game.bin", "game.dat"]
+                if rel.count > 1 {
+                    if !dirs.contains(first) { return }
+                } else if !named && !known.contains(first) && !loose.contains(u.pathExtension.lowercased()) {
+                    return
+                }
+            }
+            if hasSiblingExeFS && rel.first?.lowercased() == "exefs" { return }
+            if scope == .tree || scope == .package {
+                // Keep SD paths relative to games. A RomFS on the
+                // executable's ancestor chain is a mount, not a prefix.
+                if ["nextnropath", "nextargv"].contains(u.lastPathComponent.lowercased()) { return }
+                if let i = rel.dropLast().firstIndex(where: { $0.lowercased() == "romfs" }),
+                   parent.dropFirst(root.count).starts(with: rel.prefix(i)) {
+                    rel.removeFirst(i + 1)
+                }
+            } else if rel.first?.lowercased() == "romfs" { rel.removeFirst() }
+            try visit(rel, Part(u))
+        }
     }
 
     static func prepare(_ url: URL, target: URL, selected: String? = nil,
@@ -600,7 +732,7 @@ enum ForgePort {
             let file = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
             guard file.count > base.count, file.starts(with: base) else { throw bad }
             return try prepare(target, target: target, selected: file.dropFirst(base.count).joined(separator: "/"),
-                               search: true, resources: resources ?? .tree)
+                               search: true, resources: resources ?? .package)
         }
         let workspace = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: workspace) }
@@ -679,55 +811,14 @@ enum ForgePort {
                 }
             } else {
                 let (entry, exe) = candidate
-                if paths.count > 1 || search {
+                if paths.count > 1 || search || url.standardizedFileURL.path == target.standardizedFileURL.path {
                     name = suffix(exe).map { String(exe.lastPathComponent.dropLast($0.count)) }
                         ?? exe.deletingPathExtension().lastPathComponent
                 }
                 id = try loadPort(exe, workspace: workspace, tree: &tree)
-                let parent = Array(entry.dropLast())
-                let scope = resources ?? ((url == target || isInsideGames(url, target: target)) ? .tree : (search ? .matched : .nearby))
-                let root: [String] = scope == .tree ? [] : parent
-                let stem = (suffix(exe).map { String(exe.lastPathComponent.dropLast($0.count)) }
-                    ?? exe.deletingPathExtension().lastPathComponent).lowercased()
-                // Preserve loose resources and embedded RomFS modules, exclude other
-                // entry points and subtrees belonging to nested games.
-                let entries = Set(ports.map { $0.path })
-                let hasSiblingExeFS = mains.contains { $0.0.dropLast(2).elementsEqual(root) }
-                var otherRoots = Set<[String]>()
-                for (index, other) in candidates.prefix(mains.count + ports.count).enumerated() where index != choice {
-                    let dir = Array(other.0.dropLast(index < mains.count ? 2 : 1))
-                    if dir.count > root.count && dir.starts(with: root) && !parent.starts(with: dir) {
-                        otherRoots.insert(dir)
-                    }
-                }
-                try walk(url, target: target, search: false) { path, u, _ in
-                    guard !entries.contains(path), path.starts(with: root) else { return }
-                    if !otherRoots.isEmpty && (root.count..<path.count).contains(where: {
-                        otherRoots.contains(Array(path.prefix($0)))
-                    }) { return }
-                    var rel = Array(path.dropFirst(root.count))
-                    if scope == .matched, let first = rel.first?.lowercased() {
-                        let dirs = ["romfs", ".nrr", "assets", "data", "resources", "res", "gamedata", stem]
-                        let loose = ["pak", "obb", "wad", "pck", "rpa", "vpk", "bundle"]
-                        let named = first.hasPrefix(stem + ".")
-                        let known = ["data.bin", "data.dat", "resource.bin", "game.bin", "game.dat"]
-                        if rel.count > 1 {
-                            if !dirs.contains(first) { return }
-                        } else if !named && !known.contains(first) && !loose.contains(u.pathExtension.lowercased()) {
-                            return
-                        }
-                    }
-                    if hasSiblingExeFS && rel.first?.lowercased() == "exefs" { return }
-                    if scope == .tree {
-                        // Keep SD paths relative to games. A RomFS on the
-                        // executable's ancestor chain is a mount, not a prefix.
-                        if ["nextnropath", "nextargv"].contains(u.lastPathComponent.lowercased()) { return }
-                        if let i = rel.dropLast().firstIndex(where: { $0.lowercased() == "romfs" }),
-                           parent.starts(with: rel.prefix(i)) {
-                            rel.removeFirst(i + 1)
-                        }
-                    } else if rel.first?.lowercased() == "romfs" { rel.removeFirst() }
-                    try tree.add(rel,Part(u))
+                let scope = resources ?? ((url == target || isInsideGames(url, target: target)) ? .package : (search ? .matched : .nearby))
+                try visitResources(url, target: target, found: found, entry: entry, exe: exe, scope: scope) { rel, part in
+                    try tree.add(rel, part)
                 }
             }
         }

@@ -102,6 +102,7 @@ import Darwin
         precondition(!local.paths.contains(where: { $0.contains("cache.nro") }))
         print("NRO discovery, resources and forwarder matching passed")
         try nestedGames(tmp, d, payload)
+        try wrappedPorts(tmp, d, payload)
         try largeFolder(tmp, d, payload)
         let second = input.appendingPathComponent("Second.NRO")
         try d.write(to: second)
@@ -146,6 +147,45 @@ import Darwin
         let other = try ForgePort.prepare(input.appendingPathComponent("resource.bin"),target:out)
         precondition(other == nil)
         print("Port import checks passed")
+    }
+
+    static func wrappedPorts(_ tmp: URL, _ exe: Data, _ data: Data) throws {
+        let root = tmp.appendingPathComponent("source/games", isDirectory: true)
+        func put(_ path: String, _ bytes: Data) throws {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: url)
+        }
+        let launcher = "Demo 2/Demo2-forwarder.nsp"
+        let game = "Demo 2/switch/p2mem/start.nro"
+        try put(launcher, data)
+        try put("Demo 2/p2mem/data/level.pak", data + data)
+        try put("Demo 2/switch/p2mem/assets/config.bin", data)
+        try put("Demo 2/switch/p2mem/romfs/models/body.dat", data)
+        try put("Demo 2/switch/p2mem/saves/user.bin", data)
+        try put("Demo 2/prod.keys", data)
+        let missing = try ForgePort.discover(root, target: root)
+        precondition(missing.ports.isEmpty && missing.loose.count == 3 && missing.images.count == 1)
+        try put(game, exe)
+        try put("Demo 1/switch/p1/start.nro", exe)
+        try put("Demo 1/data/omit.pak", data)
+        try put("Demo 1/Demo2-forwarder.nsp", data)
+        let found = try ForgePort.discover(root, target: root)
+        precondition(found.suggestedPorts(hint: nil, launcher: launcher) == [game])
+        precondition(found.suggestedPorts(hint: "sdmc:/switch/p2mem/start.nro", launcher: nil) == [game])
+        precondition(found.loose.count == 4 && found.portPaths.count == 2 && found.images.count == 2)
+        let summary = try ForgePort.preview(root, target: root, selected: game, resources: .package)
+        precondition(summary.count == 3 && summary.bytes == Int64(data.count * 4))
+        precondition(summary.largest == "p2mem/data/level.pak")
+        let receipt = try ForgePort.prepare(root, target: root, selected: game, search: true)!
+        precondition(receipt.resourceCount == summary.count && receipt.resourceBytes == summary.bytes)
+        let paths = try resourcePaths(receipt.archive)
+        precondition(paths == Set(["switch/p2mem/assets/config.bin", "models/body.dat", "p2mem/data/level.pak"]))
+        let direct = try ForgePort.prepare(root.appendingPathComponent(game), target: root)
+        precondition(direct == receipt)
+        let nearby = try ForgePort.preview(root, target: root, selected: game, resources: .nearby)
+        precondition(nearby.count == 2)
+        print("Forwarder lookup, nested port preview and isolated NUP resources passed")
     }
 
     static func largeFolder(_ tmp: URL, _ exe: Data, _ data: Data) throws {

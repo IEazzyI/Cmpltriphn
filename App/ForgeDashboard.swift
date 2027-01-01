@@ -25,6 +25,7 @@ struct ForgeDashboard: View {
     private struct SearchRequest: Identifiable {
         let id = UUID()
         let titleID: String?
+        var launcher: String? = nil
     }
     @State private var searchRequest: SearchRequest?
     @State private var pendingSearch: String?
@@ -92,7 +93,7 @@ struct ForgeDashboard: View {
                 .environmentObject(chain)
         }
         .sheet(item: $searchRequest) { request in
-            ForgeFindGames(titleID: request.titleID)
+            ForgeFindGames(titleID: request.titleID, launcher: request.launcher)
                 .environmentObject(library).environmentObject(shelf).environmentObject(chain)
         }
         .sheet(isPresented: $showAbout) { ForgeAbout() }
@@ -123,10 +124,7 @@ struct ForgeDashboard: View {
             guard !Task.isCancelled else { return }
             scanIssue = nil
             portCount = count
-            if library.forgeNestedImages != images {
-                library.forgeNestedImages = images
-                library.refresh()
-            }
+            library.forgeUpdateImages(images)
         } catch {
             if !Task.isCancelled { scanIssue = "Не удалось прочитать games. " + error.localizedDescription }
         }
@@ -231,10 +229,10 @@ struct ForgeDashboard: View {
                 Button { shelf.sheet = item } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                     .accessibilityLabel("Параметры игры")
             }
-            if item.kind.uppercased() == "NSP", item.size > 0, item.size < 1024 * 1024 {
+            if item.forgePossibleLauncher {
                 Text("Маленький NSP может быть ярлыком. Если игра поставляется с отдельным NRO, выбери папку с NRO и ресурсами.")
                     .font(.footnote).foregroundStyle(.orange)
-                Button { searchRequest = SearchRequest(titleID: item.game?.id ?? item.titleId) } label: {
+                Button { searchRequest = SearchRequest(titleID: item.game?.id ?? item.titleId, launcher: item.forgeLauncherPath) } label: {
                     Label("Найти NRO для этой игры", systemImage: "magnifyingglass")
                 }.disabled(busy)
             }
@@ -396,7 +394,7 @@ private struct ForgeAbout: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("NXForgeGG 0.15.2") {
+                Section("NXForgeGG 0.15.3") {
                     Text("Собирает совместимые игры на устройстве. Используй свои резервные копии. Игры и ключи в комплект не входят.")
                     Text("Готовые IPA находятся в папке NXForgeGG → Exports. Доступность запуска зависит от профиля игры, памяти и подписи iOS.")
                 }

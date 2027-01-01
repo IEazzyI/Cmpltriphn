@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.15.2"
+VERSION = "0.15.3"
 
 
 def replace_once(path, old, new):
@@ -243,6 +243,24 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
             ForgePort.isInsideGames(file, target: Engine.gamesDir) &&
                 (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }""")
+    replace_once(store, "        return files.compactMap { url in", """        var seen = Set<String>()
+        return files.compactMap { url in
+            guard seen.insert(url.standardizedFileURL.path).inserted else { return nil }""")
+    library_view = app/"Library/LibraryView.swift"
+    replace_once(library_view, "    @State private var grid = UIPrefs.libraryGrid",
+                 "    @State private var forgeScan = UUID()\n    @State private var grid = UIPrefs.libraryGrid")
+    replace_once(library_view, "                    PreparingBanner(games: games)",
+                 """                    PreparingBanner(games: games)
+                    ForgeLibraryPorts(revision: forgeScan)""")
+    replace_once(library_view, ".refreshable { games.scan(); library.refresh(); sources.refreshAll() }",
+                 ".refreshable { forgeScan = UUID(); games.scan(); library.refresh(); sources.refreshAll() }")
+    replace_once(library_view, "            gridButtons(item)", """            if item.forgePossibleLauncher {
+                if let path = item.forgeLauncherPath {
+                    Text(path).font(.caption2).foregroundStyle(Theme.muted).lineLimit(2).truncationMode(.middle)
+                }
+                ForgeLauncherButton(item: item)
+            }
+            gridButtons(item)""")
     replace_once(picker, "                guard let adopted = TemporaryImportCleanup.adopt(url)", """                let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
                 if folder || ForgePort.isPort(url) {
                     handler?(url)
