@@ -67,7 +67,7 @@ def compile_sm(out):
 
 def port_native(base):
     crates = base/"crates"
-    for target, module in (("ffi", "forge_image"), ("rewrite", "forge_start"), ("pipeline", "forge_heap"), ("shadersplit", "forge_dksh")):
+    for target, module in (("ffi", "forge_image"), ("rewrite", "forge_start"), ("shadersplit", "forge_dksh")):
         path = crates/("ibuilder-" + target)/"src"
         shutil.copyfile(ROOT/"Build"/(module+".rs"), path/(module+".rs"))
         with (path/"lib.rs").open("a") as f:
@@ -147,6 +147,9 @@ def native(base):
     port_native(base)
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/nro.patch")], cwd=base, check=True)
     shutil.copyfile(ROOT/"Build/nro.rs", base/"crates/ibuilder-pipeline/src/nro.rs")
+    pipeline = base/"crates/ibuilder-pipeline/src"
+    shutil.copyfile(ROOT/"Build/forge_heap.rs", pipeline/"forge_heap.rs")
+    replace_once(pipeline/"lib.rs", "pub mod nro;", "pub mod nro;\nmod forge_heap;")
     profile = base/"crates/ibuilder-profile/src"
     replace_once(profile/"facts.rs", '''let mut magic = [0u8; 4];
         let ok = File::open(&p)?.read(&mut magic)? == 4 && &magic == b"NSO0";''', '''let mut magic = [0u8; 20];

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cc -std=c11 -Wall -Wextra -Werror -O2 Tests/SMChecks.c -o "$RUNNER_TEMP/sm-checks"
+env -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -target "$(uname -m)-apple-macos14.0" -std=c11 -Wall -Wextra -Werror -O2 Tests/SMChecks.c -o "$RUNNER_TEMP/sm-checks"
 "$RUNNER_TEMP/sm-checks"
 swiftc .engine/ios-app/HyperCore/Library/TouchLayoutLogic.swift App/ForgeButtons.swift App/ForgePolicy.swift Tests/ButtonChecks.swift -o "$RUNNER_TEMP/button-checks"
 "$RUNNER_TEMP/button-checks"
