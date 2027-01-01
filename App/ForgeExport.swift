@@ -86,7 +86,8 @@ struct ForgeExport: View {
             return
         }
         guard let error = blocker(p, free: Engine.freeBytes) else {
-            let companion = IPAExport.companionDir(for: game).appendingPathComponent("RomFS.img")
+            let imageName = IPAExport.companionImageName(ipaPath: p.ipa)
+            let companion = IPAExport.companionDir(for: game).appendingPathComponent(imageName)
             if !replace && (FileManager.default.fileExists(atPath: p.ipa) ||
                             (separate && FileManager.default.fileExists(atPath: companion.path))) {
                 approveReplace = true
