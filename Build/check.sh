@@ -18,7 +18,7 @@ swiftc -D FORGE_EXPORT_PLAN App/ForgeRules.swift "$RUNNER_TEMP/ExportPlanInfo.sw
 "$RUNNER_TEMP/forge-tests"
 cd .engine
 sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -fmodules -target arm64-apple-ios26.0 -isysroot "$sdk" ios-app/HyperCore/App/ForgeControls.m
+xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -fmodules -target arm64-apple-ios26.0 -isysroot "$sdk" ios-app/HyperCore/App/ForgeControls.m ios-app/HyperCore/App/ForgeIO.m
 # Type check the integrated app independently from the native archive cache.
 find ios-app/HyperCore -name '*.swift' -type f | sort > "$RUNNER_TEMP/sources.list"
 xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 \

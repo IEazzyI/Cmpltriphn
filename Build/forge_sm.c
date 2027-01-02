@@ -8,13 +8,16 @@ typedef unsigned char Byte;
 #define KERNEL(n) (((n) << 9) | 1u)
 #define SM(n) (((n) << 9) | 21u)
 #define TAG 0x4e580000u
-enum { Free, NewClient, Client, Apm, Session, Applet, Domain, Event };
+enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory };
 enum { Connect = 0x1f, Send = 0x21, Close = 0x16 };
 enum { Slots = 16 };
 typedef struct {
     U32 slots[Slots];  // generation and service type
     U32 config[2];
+    U64 io; // iOS service adapter installed by the app before CRT startup
 } State;
+_Static_assert(__builtin_offsetof(State,io)==72, "NRO startup ABI");
+typedef U32 (*Adapter)(State *, U64 *, volatile U32 *, U32);
 _Static_assert(sizeof(State) <= 128, "guest state exceeds reserved BSS");
 #define LOAD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
 #define CAS(p, old, next) __atomic_compare_exchange_n((p), &(old), (next), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
@@ -76,7 +79,7 @@ INLINE U32 domain(State *s, U32 *slot, U32 entry, volatile U32 *tls,
         else if (cmd == 1000) child = Debug;
     } else if (id == Common) {
         if (cmd == 0) {
-            copy = open_session(s, Event);
+            copy = open_session(s, MessageEvent);
             rc = copy ? 0 : KERNEL(105);
         } else if (cmd == 1) rc = 0x680; // empty AM queue
         else if (cmd == 5 || cmd == 6 || cmd == 9) {
@@ -130,7 +133,7 @@ INLINE U32 domain(State *s, U32 *slot, U32 entry, volatile U32 *tls,
 INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
     if (!tls) return KERNEL(115);
     U32 type = entry & 15, kind = tls[0], flags = tls[1];
-    if (type == Event) return KERNEL(114);
+    if (type == MessageEvent) return KERNEL(114);
     if (kind == 2 && flags == 0) return 0; // HIPC close, followed by svcCloseHandle
     if (kind != 4 && kind != 5 && kind != 6 && kind != 7) return KERNEL(33);
     // SM and APM take no buffer, static or handle descriptors. The PID
@@ -171,6 +174,10 @@ INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
             } else if (in[0] == 0x6c707061 && in[1] == 0x454f7465) {
                 moved = open_session(s, Applet);
                 rc = moved ? 0 : KERNEL(105);
+            } else if (s->io && ((in[0] == 0x2d707366 && in[1] == 0x00767273) ||
+                                 (in[0] == 0x00646968 && !in[1]))) {
+                moved = open_session(s, in[1] ? Fs : Hid);
+                rc = moved ? 0 : KERNEL(105);
             } else {
                 rc = SM(8);
             }
@@ -199,6 +206,7 @@ INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
 
 // Return zero only to delegate a non-virtual handle to the regular host.
 U32 forge_sm(U64 *regs, volatile U32 *tls, State *s, U32 svc, U64 base) {
+    if (s->io && svc != Connect && ((Adapter)s->io)(s,regs,tls,svc)) return 1;
     if (svc == Connect) {
         U64 addr = regs[1];
         regs[1] = 0;

@@ -1,0 +1,364 @@
+// Built into the application, never linked into the freestanding guest.
+#include <stdint.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <pthread.h>
+#include <time.h>
+#include <errno.h>
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+#import <UIKit/UIKit.h>
+#import <GameController/GameController.h>
+#include <mach/mach.h>
+
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#endif
+#ifndef FORGE_TEST
+#include "ForgeSM.h"
+#endif
+
+typedef struct { U64 a,b; U32 name; unsigned short len; Byte file,flags; } Node;
+_Static_assert(sizeof(Node)==24,"DMROMFS1");
+static struct {
+    int fd; U64 dataEnd, count, poolSize;
+    Node *nodes;
+    U32 objects[256]; // node + 1, IDs 1 and 2 reserved
+    U32 registered, mounted, styles, active, focusLost, pending;
+    U64 hid, sample;
+} io = {.fd=-1,.styles=1};
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+
+static void reset_image(void) {
+    if (io.fd>=0) close(io.fd);
+    free(io.nodes);
+    io.fd=-1; io.nodes=NULL; io.registered=io.mounted=0;
+    memset(io.objects,0,sizeof(io.objects));
+}
+
+static int mount_image(void) {
+    if (io.fd>=0) return 1;
+    const char *path=getenv("DM_ROMFS");
+    if (!path || !*path) return 0;
+    int fd=open(path,O_RDONLY|O_CLOEXEC);
+    if (fd<0) return 0;
+    U64 h[4]; struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || pread(fd,h,32,0)!=32 ||
+        memcmp(h,"DMROMFS1",8) || h[1]<32 || h[1]>(U64)st.st_size ||
+        h[2]>(U64)st.st_size-h[1] || h[2]>128*1024*1024 ||
+        !h[3] || h[3]>h[2]/24) { close(fd); return 0; }
+    Node *nodes=malloc(h[2]);
+    if (!nodes || pread(fd,nodes,h[2],h[1])!=(ssize_t)h[2] || nodes[0].file) {
+        free(nodes); close(fd); return 0;
+    }
+    io.fd=fd; io.dataEnd=h[1]; io.count=h[3]; io.nodes=nodes; io.poolSize=h[2]-24*h[3];
+    return 1;
+}
+
+// Resolve only against the archive index. Guest paths never reach open().
+static int lookup(const char *path) {
+    if (!io.nodes || *path!='/') return -1;
+    U32 current=0;
+    while (*path) {
+        while (*path=='/') path++;
+        if (!*path) break;
+        size_t n=strcspn(path,"/");
+        if ((n==1 && *path=='.') || (n==2 && !memcmp(path,"..",2))) return -1;
+        Node dir=io.nodes[current];
+        if (dir.file || dir.a>io.count || dir.b>io.count-dir.a) return -1;
+        U64 i=dir.a;
+        for (;i<dir.a+dir.b;i++) {
+            Node item=io.nodes[i];
+            if (item.len!=n || (U64)item.name+n>io.poolSize) continue;
+            if (!memcmp((char *)(io.nodes+io.count)+item.name,path,n)) break;
+        }
+        if (i==dir.a+dir.b) return -1;
+        current=(U32)i; path+=n;
+    }
+    Node f=io.nodes[current];
+    if (f.file && (f.file!=1 || f.a<32 || f.a>io.dataEnd || f.b>io.dataEnd-f.a)) return -1;
+    return (int)current;
+}
+
+static int copy_in(void *out,U64 addr,size_t len) {
+    if (!addr || addr+len<addr) return 0;
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+    vm_size_t got=0;
+    return vm_read_overwrite(mach_task_self(),addr,len,(vm_address_t)out,&got)==0 && got==len;
+#else
+    memcpy(out,(void *)addr,len); return 1;
+#endif
+}
+
+static U32 fs_call(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
+                   U64 addr,U64 len,U32 descriptor,U32 *child,U64 *out) {
+    if (id==1 && cmd==1 && pid && bytes==8) { io.registered=1; return 0; }
+    if (!io.registered) return KERNEL(114);
+    if (id==1 && cmd==18) {
+        if (!mount_image()) return 0x202;
+        io.mounted=1; *child=2; return 0;
+    }
+    if (id==2 && io.mounted && (cmd==7 || cmd==8) && descriptor==1) {
+        char path[0x302];
+        if (!len || len>sizeof(path) || !copy_in(path,addr,len) || !memchr(path,0,len)) return KERNEL(115);
+        int index=lookup(path);
+        if (index<0) return 0x202;
+        if (cmd==7) { *out=io.nodes[index].file; return 0; }
+        if (bytes<4 || in[0]!=1 || !io.nodes[index].file) return KERNEL(33);
+        for (U32 i=3;i<256;i++) if (!io.objects[i]) {
+            io.objects[i]=index+1; *child=i; return 0;
+        }
+        return KERNEL(105);
+    }
+    if (id<3 || id>=256 || !io.objects[id]) return KERNEL(114);
+    Node file=io.nodes[io.objects[id]-1];
+    if (cmd==4) { *out=file.b; return 0; }
+    if (cmd!=0 || bytes!=24 || descriptor!=2) return KERNEL(33);
+    U64 pos=in[2]|((U64)in[3]<<32), size=in[4]|((U64)in[5]<<32);
+    if (pos>file.b || size>len || addr+size<addr || (size && !addr)) return KERNEL(115);
+    if (size>file.b-pos) size=file.b-pos;
+    while (*out<size) {
+        size_t chunk=size-*out>1048576 ? 1048576 : size-*out;
+        ssize_t n=pread(io.fd,(void *)(addr+*out),chunk,file.a+pos+*out);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return KERNEL(115);
+        *out+=n;
+    }
+    return 0;
+}
+
+static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
+    if (!t) return KERNEL(115);
+    U32 kind=t[0]&65535, flags=t[1], type=entry&15, words=flags&1023;
+    if (kind==2 && !flags) return 0;
+    if (kind<4 || kind>7 || (flags&0x7ffffc00)) return KERNEL(115);
+    U32 pid=flags>>31, start=pid?5:2, descriptor=0;
+    if (pid && t[2]!=1) return KERNEL(115);
+    U64 addr=0,len=0;
+    if ((t[0]>>16)==1) {
+        U32 x=t[start]; descriptor=1;
+        addr=t[start+1]|((U64)((x>>12)&15)<<32)|((U64)((x>>6)&63)<<36);
+        len=x>>16; start+=2;
+    } else if ((t[0]>>16)==0x100) {
+        U32 b=t[start+2]; descriptor=2;
+        addr=t[start+1]|((U64)(b>>28)<<32)|((U64)((b>>2)&0x3fffff)<<36);
+        len=t[start]|((U64)((b>>24)&15)<<32); start+=3;
+    } else if (t[0]>>16) return KERNEL(115);
+    if (words<8 || words>64-start) return KERNEL(115);
+    U32 off=(start+3)&~3u, control=kind==5 || kind==7;
+    U32 dom=type==FsDomain && !control, id=0, bytes=(words-8)*4;
+    if (dom) {
+        U32 header=t[off]; id=t[off+1];
+        if (!id || id>=256) return KERNEL(114);
+        if (header==2 && words==8) {
+            if (id>=3 && !io.objects[id]) return KERNEL(114);
+            if (id==2) io.mounted=0;
+            if (id==1) reset_image();
+            io.objects[id]=0; t[0]=t[1]=0; return 0;
+        }
+        if ((header&65535)!=1 || header>>16<16 || (header>>16)>bytes) return KERNEL(115);
+        bytes=(header>>16)-16; off+=4;
+    }
+    if (t[off]!=0x49434653) return KERNEL(115);
+    U32 cmd=t[off+2], rc=KERNEL(33), child=0, handle=0, copy=0;
+    U64 value=0;
+    if (control) {
+        if (cmd==3) { value=0x400; rc=0; }
+        else if (!cmd && type==Fs) {
+            if (!CAS(slot,entry,(entry&~15u)|FsDomain)) return KERNEL(114);
+            value=1; rc=0;
+        } else if ((cmd==2 || cmd==4) && type==FsDomain) {
+            handle=open_session(s,FsDomain); rc=handle?0:KERNEL(105);
+        }
+    } else if (dom) {
+        rc=fs_call(id,cmd,t+off+4,bytes,pid,addr,len,descriptor,&child,&value);
+    } else if (type==Hid && cmd==0 && pid && bytes>=8) {
+        handle=open_session(s,HidResource); rc=handle?0:KERNEL(105);
+    } else if (type==HidResource && cmd==0) {
+        handle=open_session(s,HidMemory); copy=1; rc=handle?0:KERNEL(105);
+    } else if (type==Hid && pid) {
+        if (cmd==100 && bytes>=16) { io.styles=t[off+4]; rc=0; }
+        if (cmd==101) { value=io.styles; rc=0; }
+        if (cmd==102 && descriptor==1 && len && len<=40 && !(len%4)) {
+            U32 ids[10];
+            if (!copy_in(ids,addr,len)) return KERNEL(115);
+            for (U32 i=0;i<len/4;i++) if (!ids[i]) rc=0;
+        }
+        if (cmd==103 || cmd==109 || cmd==104) { io.active=cmd!=104; rc=0; }
+    }
+    if (!dom) {
+        reply(t,rc,handle,(U32)value);
+        if (handle && copy) t[2]=2;
+    } else {
+        t[0]=0; t[1]=14; t[2]=t[3]=0; t[4]=child!=0;
+        t[5]=t[6]=t[7]=0; t[8]=0x4f434653; t[9]=0; t[10]=rc; t[11]=0;
+        t[12]=child?child:(U32)value; t[13]=value>>32; t[14]=t[15]=0;
+    }
+    return 0;
+}
+
+static U32 event_type(State *s,U32 h) {
+    if ((h&0xffff0000u)!=TAG) return 0;
+    U32 slot=LOAD(&s->slots[h&15]);
+    return ((slot^h)&0xfff0)?0:slot&15;
+}
+
+static void focus(U32 lost) {
+    pthread_mutex_lock(&mutex);
+    if (lost!=io.focusLost) {
+        io.focusLost=lost;
+        io.pending=1;
+        pthread_cond_broadcast(&changed);
+    }
+    pthread_mutex_unlock(&mutex);
+}
+
+static U32 wait_event(State *s,U32 h,long long timeout) {
+    struct timespec end;
+    clock_gettime(CLOCK_REALTIME,&end);
+    if (timeout>0) {
+        end.tv_sec+=timeout/1000000000;
+        end.tv_nsec+=timeout%1000000000;
+        if (end.tv_nsec>=1000000000) { end.tv_nsec-=1000000000; end.tv_sec++; }
+    }
+    while (event_type(s,h)==MessageEvent) {
+        if (io.pending) return 0;
+        if (!timeout) return KERNEL(117);
+        int err=timeout<0 ? pthread_cond_wait(&changed,&mutex) :
+                            pthread_cond_timedwait(&changed,&mutex,&end);
+        if (err==ETIMEDOUT) return KERNEL(117);
+        if (err) return KERNEL(118);
+    }
+    return KERNEL(114);
+}
+
+// libnx FullKey, player 1. Publish the tail only after completing the sample.
+static void pad_sample(U64 buttons,int lx,int ly,int rx,int ry,int connected) {
+    if (!io.hid) return;
+    Byte *pad=(Byte *)io.hid+0x9a00;
+    U64 *ring=(U64 *)(pad+0x28);
+    U64 n=++io.sample, index=n%17;
+    U64 *row=ring+4+6*index;
+    row[1]=n; row[2]=buttons;
+    row[3]=(U32)lx|((U64)(U32)ly<<32);
+    row[4]=(U32)rx|((U64)(U32)ry<<32);
+    row[5]=connected?1:0;
+    __atomic_store_n(row,n,__ATOMIC_RELEASE);
+    ring[1]=17;
+    __atomic_store_n(ring+2,index,__ATOMIC_RELEASE);
+    __atomic_store_n(ring+3,n<17?n:17,__ATOMIC_RELEASE);
+    __atomic_store_n((U32 *)pad,(connected && io.active && (io.styles&1))?1u:0u,__ATOMIC_RELEASE);
+}
+
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+static void poll_pad(void) {
+    GCExtendedGamepad *p=GCController.controllers.firstObject.extendedGamepad;
+    U64 bits=0;
+    if (p) {
+        GCControllerButtonInput *keys[]={p.buttonB,p.buttonA,p.buttonY,p.buttonX,
+            p.leftThumbstickButton,p.rightThumbstickButton,p.leftShoulder,p.rightShoulder,
+            p.leftTrigger,p.rightTrigger,p.buttonMenu,p.buttonOptions,
+            p.dpad.left,p.dpad.up,p.dpad.right,p.dpad.down};
+        for (unsigned i=0;i<16;i++) if (keys[i].isPressed) bits|=1ull<<i;
+    }
+    pthread_mutex_lock(&mutex);
+    pad_sample(bits,p.leftThumbstick.xAxis.value*32767,p.leftThumbstick.yAxis.value*32767,
+               p.rightThumbstick.xAxis.value*32767,p.rightThumbstick.yAxis.value*32767,p!=nil);
+    pthread_mutex_unlock(&mutex);
+}
+#endif
+
+static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
+    U32 h=(U32)r[0];
+    if (svc==0x18) {
+        if (r[2]!=1 || !copy_in(&h,r[1],sizeof(h))) return 0;
+    }
+    U32 type=event_type(s,h);
+    if (!type) return 0;
+    U32 rc=KERNEL(114);
+    pthread_mutex_lock(&mutex);
+    if (event_type(s,h)!=type) goto done;
+    if (svc==0x18 && type==MessageEvent) {
+        rc=wait_event(s,h,(long long)r[3]);
+        if (!rc) r[1]=0;
+    } else if (svc==0x17 && type==MessageEvent) {
+        rc=io.pending?0:KERNEL(125);
+    } else if (svc==Close && type==MessageEvent) {
+        U32 *slot=&s->slots[h&15], old=LOAD(slot);
+        if (CAS(slot,old,old&0xfff0)) rc=0;
+        pthread_cond_broadcast(&changed);
+    } else if (svc==Send && type==Domain && t && (t[0]==4 || t[0]==6) &&
+               t[1]>=12 && t[1]<=62 && t[4]==0x100001 && t[5]==Common &&
+               t[8]==0x49434653 && (t[10]==1 || t[10]==9)) {
+        U32 cmd=t[10], *slot=&s->slots[h&15];
+        rc=dispatch(s,slot,LOAD(slot),t);
+        if (!rc && cmd==9) t[12]=!io.focusLost;
+        if (!rc && cmd==1 && io.pending) {
+            io.pending=0; t[10]=0; t[12]=15; // FocusStateChanged
+        }
+    } else if (svc==Send && type>=Fs && type<=HidResource) {
+        U32 *slot=&s->slots[h&15];
+        rc=io_send(s,slot,LOAD(slot),t);
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+    } else if (type==HidMemory && (svc==0x13 || svc==0x14)) {
+        if (r[2]!=0x40000 || !r[1] || (r[1]&0x3fff)) { rc=KERNEL(115); goto done; }
+        vm_address_t address=r[1];
+        if (svc==0x13 && !io.hid && r[3]==1) {
+            // Fixed, without OVERWRITE: never replace an existing mapping.
+            if (vm_allocate(mach_task_self(),&address,0x40000,VM_FLAGS_FIXED)==0) {
+                io.hid=address; io.sample=0; rc=0;
+            } else rc=KERNEL(106);
+        } else if (svc==0x14 && io.hid==address) {
+            if (!vm_deallocate(mach_task_self(),address,0x40000)) {
+                io.hid=0; rc=0;
+            }
+        }
+#endif
+    } else {
+        pthread_mutex_unlock(&mutex);
+        return 0;
+    }
+done:
+    pthread_mutex_unlock(&mutex);
+    r[0]=rc;
+    return 1;
+}
+
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+// dyld supplies the actual relocated sections. Only touch the reserved
+// aligned word in our own writable module, before the guest's CRT starts.
+static void attach_image(const struct mach_header *header,intptr_t slide) {
+    (void)slide;
+    if (header->magic!=MH_MAGIC_64 || header->filetype!=MH_DYLIB) return;
+    const struct mach_header_64 *mh=(const struct mach_header_64 *)header;
+    unsigned long nx=0,nw=0;
+    Byte *x=getsectiondata(mh,"__TEXT","__dmmainx0",&nx);
+    if (!x || nx<128 || memcmp(x+0x58,"FGIO",4) || memcmp(x+96,"MOD0",4)) return;
+    Byte *w=getsectiondata(mh,"__DMmainW","__img",&nw);
+    U32 at; memcpy(&at,x+0x5c,4);
+    if (!w || nw<8 || at>nw-8 || (at&7)) return;
+    U64 hook=(U64)(uintptr_t)&service_io;
+    memcpy(w+at,&hook,sizeof(hook));
+    fprintf(stderr,"[NXForgeGG] NRO service adapter attached\n");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static dispatch_once_t once;
+        dispatch_once(&once,^{
+            NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+            [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
+                        usingBlock:^(NSNotification *note){ (void)note; focus(1); }];
+            [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil
+                        usingBlock:^(NSNotification *note){ (void)note; focus(0); }];
+            [NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer){
+                (void)timer; poll_pad();
+            }];
+        });
+    });
+}
+__attribute__((constructor)) static void install_io(void) {
+    _dyld_register_func_for_add_image(attach_image);
+}
+#endif

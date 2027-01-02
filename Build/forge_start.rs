@@ -52,7 +52,7 @@ const EXPORTS: [&str; 9] = [
 // Its dynamic section exposes only the startup ABI. The CRT addresses the
 // original MOD0 via ADR, so RELA/RELR and constructors run once, in libnx.
 const HOST_MOD: usize = 0x60;
-fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
+fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64, bridge: i64) -> Res<()> {
     let orig = word(b,4) as usize;
     if orig < 128 || orig + 28 > b.len() || storage < 176 || storage & 7 != 0 {
         return Err(Fail::new("libnx: invalid module layout"));
@@ -79,7 +79,11 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
                 asm::strx(31,0,2), asm::strx(31,0,3),
                 asm::strx(31,0,4), asm::strx(31,0,5),
                 0x9280_0001, // movn x1, #0: NRO HBABI requires x1 = UINT64_MAX
-                asm::b(main+48,0)?] {
+                asm::adrp(11,main+48,bridge)?,
+                asm::ldrx(12,11,((bridge & 4095)/8) as u32),
+                asm::strx(31,11,((bridge & 4095)/8) as u32),
+                asm::strx(12,0,15), // config + 48 + offsetof(State,io)
+                asm::b(main+64,0)?] {
         area.extend_from_slice(&ins.to_le_bytes());
     }
     while area.len() % 8 != 0 { area.push(0); }
@@ -113,7 +117,12 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
 
 pub fn link(rw: &mut Rw<'_>) -> Res<()> {
     let slot = (rw.data_end-8) & !7;
-    emit(&mut rw.img.b, &mut rw.patch_front, rw.patch_off, slot)?;
+    let bridge = rw.data_end - rw.bss - 8;
+    let relative = u32::try_from(bridge - ((rw.text_end+16383)&!16383))
+        .map_err(|_| Fail::new("NRO bridge outside writable image"))?;
+    emit(&mut rw.img.b, &mut rw.patch_front, rw.patch_off, slot, bridge)?;
+    rw.img.b[0x58..0x5c].copy_from_slice(b"FGIO");
+    rw.img.b[0x5c..0x60].copy_from_slice(&relative.to_le_bytes());
     rw.say("NXForgeGG: libnx CRT startup with writable HBABI config, SM/CMIF sessions and guest-owned relocation");
     Ok(())
 }
@@ -143,7 +152,7 @@ mod tests {
         for off in [-0x2000000i64,0x80000] {
             let mut b = orig.clone();
             let mut area = vec![0u8;12];
-            emit(&mut b,&mut area,off,0x4228).unwrap();
+            emit(&mut b,&mut area,off,0x4228,0x3000).unwrap();
             assert_eq!(&b[128..],&orig[128..]);
             assert_eq!(word(&b,4),96);
             let d = (word(&b,100) as i32 as i64 + 96 - off) as usize;
@@ -156,12 +165,13 @@ mod tests {
                 let k = names + word(&area,a) as usize;
                 assert_eq!(&area[k..k+name.len()], name.as_bytes());
                 if *name == "nnMain" {
-                    let branch = address(a+8) as usize + 48;
+                    let branch = address(a+8) as usize + 64;
                     let delta = ((word(&area,branch)<<6) as i32 >> 4) as i64;
                     assert_eq!(off+branch as i64+delta,0);
                     // nnMain passes a real HBABI pointer (not x0=NULL),
                     // initializes MainThreadHandle and enters the NRO CRT.
-                    let start = branch - 48;
+                    let start = branch - 64;
+                    assert_eq!(word(&area,start+60),0xf900_3c0c);
                     assert_eq!(word(&area,start+16),0xd280_002a);
                     assert_eq!(word(&area,start+20),asm::strx(10,0,0));
                     assert_eq!(word(&area,start+24),0xf900_0401); // str x1,[x0,#8]
