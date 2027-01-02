@@ -163,9 +163,13 @@ static U32 fs_request(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
 
 static struct { U32 reader,writer,ready; } events[Slots];
 #include "ForgeAudio.h"
+#include "ForgeDisplay.h"
+#include "ForgeRenderer.h"
+#include "ForgeServices.h"
 
 static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
     if (!t) return FORGE_KERNEL(115);
+    if ((entry&31)>=ViRoot) return app_request(s,entry&31,t);
     U32 kind=t[0]&65535, flags=t[1], type=entry&31, words=flags&1023;
     if (kind==2 && !flags) return 0;
     if (kind<4 || kind>7 || (flags&0x7ffffc00)) return FORGE_KERNEL(115);
@@ -420,6 +424,7 @@ static void poll_pad(void) {
                  (int)(p.rightThumbstick.xAxis.value*32767),(int)(p.rightThumbstick.yAxis.value*32767)};
     BOOL overlay=ForgeReadTouchPad(&bits,axes);
     if (pthread_mutex_trylock(&mutex)) return;
+    signal_reader(video.vsync);
     if (io.focusLost) pad_sample(0,0,0,0,0,overlay || p!=nil);
     else pad_sample(bits,axes[0],axes[1],axes[2],axes[3],overlay || p!=nil);
     pthread_mutex_unlock(&mutex);
@@ -428,6 +433,16 @@ static void poll_pad(void) {
 
 static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
     U32 h=(U32)r[0], handles[64], count=0;
+    if (svc==0x15) {
+        if (!r[1] || !r[2] || ((r[1]|r[2])&4095) || r[1]+r[2]<r[1]) {
+            r[0]=FORGE_KERNEL(115);return 1;
+        }
+        pthread_mutex_lock(&mutex);
+        U32 obj=open_session(s,TransferObject);
+        if (obj) transfers[obj&31]=(ForgeBuffer){r[1],r[2]};
+        pthread_mutex_unlock(&mutex);
+        r[0]=obj?0:FORGE_KERNEL(105);r[1]=obj;return 1;
+    }
     if (svc==0x45) {
         pthread_mutex_lock(&mutex);
         r[0]=create_pair(s,r);
@@ -460,7 +475,11 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         t[4]==0x49434653 && t[6]==1) {
         U32 name[2]={t[8],t[9]};
         U32 *slot=&s->slots[h&31];
-        rc=dispatch(s,slot,LOAD(slot),t);
+        U32 target=service_name(name);
+        if (target) {
+            U32 m=open_session(s,target);
+            reply(t,m?0:FORGE_KERNEL(105),m,0);rc=0;
+        } else rc=dispatch(s,slot,LOAD(slot),t);
         static U32 budget=64;
         if (budget) {
             budget--;
@@ -477,7 +496,12 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         U32 *slot=&s->slots[h&31], old=LOAD(slot);
         if (CAS(slot,old,old&0xffe0)) {
             rc=0;
-            if (type==EventReader) events[h&31].reader=0;
+            if (type==EventReader) {
+                events[h&31].reader=0;
+                if (video.available==h) video.available=0;
+                if (video.vsync==h) video.vsync=0;
+                if (renderer.event==h) renderer.event=0;
+            }
             if (sound.reader==h) sound.reader=0;
             if (type==EventWriter) for (U32 i=0;i<Slots;i++)
                 if (events[i].writer==h) events[i].writer=0;
@@ -509,6 +533,13 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         pthread_mutex_unlock(&mutex);
         return 0;
 #endif
+    } else if (svc==Close && type==RenderStream) {
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+        stop_renderer();
+#endif
+        memset(&renderer,0,sizeof(renderer));
+        pthread_mutex_unlock(&mutex);
+        return 0;
     } else if (svc==Send && type>=Fs && type!=HidMemory) {
         U32 *slot=&s->slots[h&(Slots-1)];
         rc=io_send(s,slot,LOAD(slot),t);

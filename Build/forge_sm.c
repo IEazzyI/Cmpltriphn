@@ -8,7 +8,7 @@ typedef unsigned char Byte;
 #define FORGE_KERNEL(n) (((n) << 9) | 1u)
 #define SM(n) (((n) << 9) | 21u)
 #define TAG 0x4e580000u
-enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory, TimeService, ClockService, ZoneService, EventWriter, EventReader, ForgeAudioManager, ForgeAudioStream };
+enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory, TimeService, ClockService, ZoneService, EventWriter, EventReader, ForgeAudioManager, ForgeAudioStream, ViRoot, ViDisplay, ViBinder, NvDriver, RenderManager, RenderStream, TransferObject, SysLanguage, LocalAccount, RandomService };
 enum { Connect = 0x1f, Send = 0x21, Close = 0x16 };
 enum { Slots = 32 };
 typedef struct {
@@ -96,6 +96,8 @@ INLINE U32 domain(State *s, U32 *slot, U32 entry, volatile U32 *tls,
         value = !(entry & RUNNING);
         next |= RUNNING;
         rc = 0;
+    } else if (id == Self && cmd == 40) {
+        value=1; rc=0; // single managed application layer
     } else if (id == Self && (cmd == 11 || cmd == 12 || cmd == 13 || cmd == 16)) {
         if (size < (cmd == 13 ? 19u : 17u)) return FORGE_KERNEL(115);
         U32 input = tls[off+8];

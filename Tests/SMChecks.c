@@ -94,6 +94,7 @@ static void check_am(U32 sm) {
     assert(am(h,common,1,0,0)==15);
     assert(am(h,common,9,0,0)==1);
     am(h,window,10,0,0);
+    assert(am(h,self,40,0,0)==1);
     am(h,self,13,3,0x10001);
     am(h,self,16,1,1);
     assert(am(h,funcs,40,0,0)==1);
@@ -319,6 +320,93 @@ static void check_io(U32 sm) {
     io.hid=0; free(data);
     assert(!call(Close,memory) && !call(Close,resource) && !call(Close,hid));
 }
+static U32 get_service(U32 sm,const char *name) {
+    request(4,1,0,0,0);
+    memcpy(tls+8,name,strlen(name));
+    assert(!send_msg(sm) && tls[3]);
+    return tls[3];
+}
+static void check_display(U32 sm) {
+    U32 vi=get_service(sm,"vi:u");
+    request(4,0,0,0,0);
+    assert(!send_msg(vi));
+    U32 display=tls[3];
+    request(4,1010,0x61666544,0x00746c75,0);
+    assert(!send_msg(display) && tls[8]==1);
+    request(4,5202,1,0,0);
+    assert(!send_msg(display) && tls[2]==2);
+    U32 vsync=tls[3];
+    signal_reader(vsync);
+    assert(!call(0x17,vsync));
+    assert(!call(Close,vsync) && !video.vsync);
+    U32 pixels[128]={0};
+    pixels[4]=0x12345678; // GOB byte 16 maps to row 1, column 0.
+    pixels[64]=0x89abcdef;
+    U32 payload[8]={512};
+    assert(!nvmap_cmd(0xc0080101,payload,8));
+    U32 map=payload[1];
+    payload[0]=map;
+    U64 addr=(U64)pixels;
+    memcpy(payload+6,&addr,8);
+    assert(!nvmap_cmd(0xc0200104,payload,32));
+    U32 args[37]={0,1,132,0},out[160],n;
+    U32 *b=args+4;
+    b[1]=b[3]=16;b[2]=8;b[4]=1;b[11]=map;b[13]=0xdaffcaff;
+    assert(!parcel_cmd(10,args,0,out,&n));
+    assert(parcel_cmd(14,args,36,out,&n));
+    assert(!parcel_cmd(14,args,37,out,&n));
+    assert(!parcel_cmd(3,args,0,out,&n) && !out[0] && !out[2]);
+    assert(!parcel_cmd(3,args,0,out,&n) && out[2]==(U32)-11);
+    U32 *linear=(void *)decode_frame(video.slots);
+    assert(linear && linear[16]==pixels[4] && linear[8]==pixels[64]);
+    free(linear);
+    assert(!parcel_cmd(7,args,1,out,&n));
+    assert(parcel_cmd(7,args,1,out,&n));
+    assert(!parcel_cmd(11,args,0,out,&n));
+    assert(!nvmap_cmd(0xc0180105,payload,24));
+    assert(!call(Close,display) && !call(Close,vi));
+}
+static void check_render(U32 sm) {
+    U32 manager=get_service(sm,"audren:u");
+    U32 config[13]={48000,240,2,0,1,1,[12]=0x31564552};
+    request(4,1,0,0,0);tls[1]=21;
+    memcpy(tls+8,config,sizeof(config));
+    assert(!send_msg(manager) && tls[8]==8192);
+    x[1]=0x10000;x[2]=8192;
+    assert(!call(0x15,0));
+    U32 mem=x[1];
+    request(4,0,0,0,1);tls[1]=0x8000001a;tls[2]=5;
+    tls[5]=mem;tls[6]=0xffff8001;
+    memcpy(tls+12,config,sizeof(config));tls[26]=8192;
+    assert(!send_msg(manager) && tls[3]);
+    U32 stream=tls[3];
+    U32 input[(64+16+608+2352+320+16)/4]={0x31564552,16,128,368,112,0,2352,320,16};
+    U32 output[92];
+    int16_t samples[240],pcm[480];
+    for (int i=0;i<240;i++) samples[i]=i-120;
+    input[15]=sizeof(input);input[53]=input[54]=0x3f800000;
+    U32 *v=input+80,*final=v+92;
+    v[2]=0x02000101;v[3]=48000;v[6]=v[15]=1;v[7]=v[8]=0x3f800000;
+    U64 addr=(U64)samples;memcpy(v+24,&addr,8);v[26]=480;v[29]=240;
+    final[0]=0x3f800000;final[588]=0x101;
+    renderer.started=1;
+    ForgeBuffer src={(U64)input,sizeof(input)},dst={(U64)output,sizeof(output)};
+    assert(!render_update(src,dst,pcm));
+    assert(output[32]==240 && output[34]==1);
+    for (int i=0;i<480;i++) assert(pcm[i]==samples[i/2]);
+    v[26]=2;assert(render_update(src,dst,pcm) && renderer.cursor[0].played==240);
+    src.size--;assert(render_update(src,dst,pcm));
+    assert(!call(Close,stream) && !renderer.voices);
+    assert(!call(Close,mem) && !call(Close,manager));
+    U32 lang=get_service(sm,"set");
+    request(4,2,10,0,0);
+    assert(!send_msg(lang) && tls[8]==0x7572);
+    assert(!call(Close,lang));
+    U32 acc=get_service(sm,"acc:u0");
+    request(4,4,0,0,0);
+    assert(!send_msg(acc) && tls[8]==1 && !tls[11]);
+    assert(!call(Close,acc));
+}
 int main(void) {
     x[1] = 0;
     assert(call(Connect,0) == FORGE_KERNEL(102) && x[1] == 0);
@@ -353,6 +441,7 @@ int main(void) {
     tls[8] = 0;
     assert(call(Send,sm) == FORGE_KERNEL(115));
     module.state.io=(U64)service_io;
+    check_display(sm);check_render(sm);
     check_am(sm);
     check_io(sm);
     check_events();
@@ -371,5 +460,5 @@ int main(void) {
     for (unsigned i=4;i<Slots;i++) assert(connect_sm());
     x[1] = (U64)module.name;
     assert(call(Connect,0) == FORGE_KERNEL(105));
-    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, save rollback, mixed wait, PCM completion, HID, focus, invalid requests and exhaustion passed");
+    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, save rollback, mixed wait, PCM completion, VI, nvmap, audren, language, account, HID, focus, invalid requests and exhaustion passed");
 }

@@ -95,6 +95,34 @@ static UIColor *ink(NSInteger index) {
 // Read the existing overlay on the main thread, after the host has resolved
 // its bindings, simultaneous face keys, the D-pad and movable buttons.
 static __weak ForgeControlSurface *nroSurface;
+static void releasePixels(void *ctx,const void *pixels,size_t length) {
+    (void)ctx;(void)length;free((void *)pixels);
+}
+void ForgePresentPixels(unsigned char *pixels,unsigned int width,unsigned int height) {
+    static int pending;
+    if (__atomic_exchange_n(&pending,1,__ATOMIC_ACQ_REL)) {free(pixels);return;}
+    CGDataProviderRef provider=CGDataProviderCreateWithData(NULL,pixels,(size_t)width*height*4,releasePixels);
+    if (!provider) {free(pixels);__atomic_store_n(&pending,0,__ATOMIC_RELEASE);return;}
+    CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
+    CGImageRef image=CGImageCreate(width,height,8,32,width*4,rgb,
+        kCGBitmapByteOrder32Big|kCGImageAlphaNoneSkipLast,provider,NULL,false,kCGRenderingIntentDefault);
+    CGColorSpaceRelease(rgb);CGDataProviderRelease(provider);
+    if (!image) {__atomic_store_n(&pending,0,__ATOMIC_RELEASE);return;}
+    dispatch_async(dispatch_get_main_queue(),^{
+        static CALayer *frame;
+        UIView *pad=nroSurface.pad;
+        if (pad) {
+            [CATransaction begin];[CATransaction setDisableActions:YES];
+            if (!frame) {frame=[CALayer layer];frame.contentsGravity=kCAGravityResizeAspect;}
+            if (frame.superlayer!=pad.layer) [pad.layer insertSublayer:frame atIndex:0];
+            frame.frame=pad.bounds;frame.contents=(__bridge id)image;
+            [CATransaction commit];
+        }
+        CGImageRelease(image);
+        __atomic_store_n(&pending,0,__ATOMIC_RELEASE);
+    });
+}
+
 BOOL ForgeReadTouchPad(uint64_t *buttons,int *axes) {
     ForgeControlSurface *surface=nroSurface;
     UIView *pad=surface.pad;
