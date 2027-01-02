@@ -119,6 +119,13 @@ U32 forge_sm(U64 *regs, volatile U32 *tls, State *s, U32 svc, U64 base) {
         return 1;
     }
     U32 h = (U32)regs[0];
+    // A NULL service handle is never a valid HIPC session. The generic
+    // host's placeholder SendSyncRequest currently reports success for it;
+    // that falsely advances libnx initialization with an invalid reply.
+    if (svc == Send && h == 0) {
+        regs[0] = KERNEL(114); // InvalidHandle
+        return 1;
+    }
     if ((h & 0xffff0000u) != TAG || (svc != Send && svc != Close)) return 0;
     U32 *slot = &s->slots[h & 15], entry = LOAD(slot);
     U32 rc = KERNEL(114);
