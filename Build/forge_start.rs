@@ -76,7 +76,8 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
                 asm::addi(0,0,(config & 4095) as u32,0),
                 0xd280_002a, // movz x10, #1 (EntryType_MainThreadHandle)
                 asm::strx(10,0,0), asm::strx(1,0,8),
-                asm::b(main+28,0)?] {
+                0x9280_0001, // movn x1, #0: NRO HBABI requires x1 = UINT64_MAX
+                asm::b(main+32,0)?] {
         area.extend_from_slice(&ins.to_le_bytes());
     }
     while area.len() % 8 != 0 { area.push(0); }
@@ -153,15 +154,16 @@ mod tests {
                 let k = names + word(&area,a) as usize;
                 assert_eq!(&area[k..k+name.len()], name.as_bytes());
                 if *name == "nnMain" {
-                    let branch = address(a+8) as usize + 28;
+                    let branch = address(a+8) as usize + 32;
                     let delta = ((word(&area,branch)<<6) as i32 >> 4) as i64;
                     assert_eq!(off+branch as i64+delta,0);
                     // nnMain passes a real HBABI pointer (not x0=NULL),
                     // initializes MainThreadHandle and enters the NRO CRT.
-                    let start = branch - 28;
+                    let start = branch - 32;
                     assert_eq!(word(&area,start+16),0xd280_002a);
                     assert_eq!(word(&area,start+20),asm::strx(10,0,0));
                     assert_eq!(word(&area,start+24),asm::strx(1,0,8));
+                    assert_eq!(word(&area,start+28),0x9280_0001);
                     let slot = (0x4228i64 & !7) - 128 - 48;
                     assert_eq!(word(&area,start+8),asm::adrp(0, off+start as i64+8,slot).unwrap());
                     assert_eq!(word(&area,start+12),asm::addi(0,0,(slot & 4095) as u32,0));
