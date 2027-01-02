@@ -16,7 +16,7 @@ static struct {
     State state;
 } module = { .name = "sm:" };
 static U32 tls[64];
-static U64 x[4];
+static U64 x[22];
 static U32 call(U32 svc, U32 handle) {
     x[0] = handle;
     assert(forge_sm(x, tls, &module.state, svc, (U64)&module));
@@ -136,6 +136,7 @@ static void check_saves(void) {
     assert(!fs_call(root,10,NULL,0,0,0,0,0,&unused,&out));
     forget(file);
     assert(!fs_request(root,5,NULL,0,0,(U64)"/dir/new",9,1,&unused,&out,(U64)"/dir/slot",10));
+    assert(!fs_call(root,10,NULL,0,0,0,0,0,&unused,&out));
     forget(root);
     attr[4]=7;
     assert(!fs_call(1,51,attr,72,0,0,0,0,&root,&out));
@@ -153,11 +154,23 @@ static void check_saves(void) {
     forget(file);
     int d=opened[root].plusOne-1;
     assert(!symlinkat("..",d,"escape"));
+    assert(fs_call(root,10,NULL,0,0,0,0,0,&unused,&out));
     assert(path_cmd(root,0,"/escape/test",0,&unused));
     assert(!unlinkat(d,"escape",0));
     assert(!path_cmd(root,4,"/dir",0,&unused));
     assert(path_cmd(root,7,"/dir",0,&unused)==FORGE_MISSING);
+    forget(root); // discard the failed commit and subsequent deletion
+    assert(!fs_call(1,51,attr,72,0,0,0,0,&root,&out));
+    assert(!path_cmd(root,8,"/dir/slot",1,&file));
+    assert(!fs_call(file,4,NULL,0,0,0,0,0,&unused,&out) && out==5);
     forget(root);
+}
+static int host_ready;
+static HostWaitResult host_wait(U64 unused,const U32 *handles,U64 count,long long timeout) {
+    (void)unused;
+    assert(count && handles[0]==77 && timeout>=0 && timeout<=2000000);
+    if (host_ready && count==2 && handles[1]==99) return (HostWaitResult){0,1};
+    return (HostWaitResult){FORGE_KERNEL(117),0};
 }
 static void check_events(void) {
     U32 reader[2],writer[2];
@@ -175,6 +188,23 @@ static void check_events(void) {
     assert(!call(0x12,writer[0]));
     x[1]=(U64)reader; x[3]=1000000;
     assert(call(0x18,0)==FORGE_KERNEL(117));
+    U64 pcm[5]={0,4096,4096,1024,0};
+    assert(valid_pcm(pcm));
+    pcm[4]=4095; assert(!valid_pcm(pcm));
+    sound.reader=reader[1]; sound.tags[0]=22; sound.frames[0]=256; sound.count=1;
+    complete_pcm(0);
+    assert(!call(0x18,0) && x[1]==1);
+    assert(!call(0x17,reader[1]));
+    U64 tag=0,released=0;
+    assert(!release_pcm((U64)&tag,8,&released) && tag==22 && released==1 && sound.played==256);
+    U32 mixed[]={77,reader[1],99};
+    x[21]=(U64)host_wait; x[1]=(U64)mixed; x[2]=3; x[3]=0;
+    assert(call(0x18,0)==FORGE_KERNEL(117));
+    host_ready=1;
+    assert(!call(0x18,0) && x[1]==2);
+    assert(!call(0x11,writer[1]));
+    x[1]=(U64)mixed;
+    assert(!call(0x18,0) && x[1]==1);
     for (int i=0;i<2;i++) {
         assert(!call(Close,reader[i]) && !call(Close,writer[i]));
         assert(call(0x11,writer[i])==FORGE_KERNEL(114));
@@ -341,5 +371,5 @@ int main(void) {
     for (unsigned i=4;i<Slots;i++) assert(connect_sm());
     x[1] = (U64)module.name;
     assert(call(Connect,0) == FORGE_KERNEL(105));
-    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, save persistence, multi-wait, HID, focus, invalid requests and exhaustion passed");
+    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, save rollback, mixed wait, PCM completion, HID, focus, invalid requests and exhaustion passed");
 }

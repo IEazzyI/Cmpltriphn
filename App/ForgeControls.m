@@ -92,6 +92,43 @@ static UIColor *ink(NSInteger index) {
 @property(nonatomic,strong) NSMutableDictionary *positions;
 @end
 
+// Read the existing overlay on the main thread, after the host has resolved
+// its bindings, simultaneous face keys, the D-pad and movable buttons.
+static __weak ForgeControlSurface *nroSurface;
+BOOL ForgeReadTouchPad(uint64_t *buttons,int *axes) {
+    ForgeControlSurface *surface=nroSurface;
+    UIView *pad=surface.pad;
+    if (!pad.window || pad.hidden || pad.alpha<0.01 || !pad.userInteractionEnabled) return NO;
+    const char *fields[]={"_faceBits","_dpadBits","_btnBits"};
+    for (int i=0;i<3;i++) {
+        Ivar field=class_getInstanceVariable(object_getClass(pad),fields[i]);
+        if (!field) continue;
+        const char *type=ivar_getTypeEncoding(field);
+        size_t n=type && *type=='Q'?8:type && (*type=='I'||*type=='i')?4:0;
+        if (!n) continue;
+        uint64_t value=0;
+        memcpy(&value,(const char *)(__bridge const void *)pad+ivar_getOffset(field),n);
+        *buttons |= value&0xffff;
+    }
+    SEL center=sel_registerName("stickCentre:"), radius=sel_registerName("stickR:");
+    for (UITouch *touch in surface.owners.keyEnumerator) {
+        if (touch.phase==UITouchPhaseEnded || touch.phase==UITouchPhaseCancelled) continue;
+        NSUInteger control=[[surface.owners objectForKey:touch] unsignedIntegerValue];
+        NSUInteger kind=control&255, index=control>>8;
+        if (kind==4 && index<16) *buttons|=1ull<<index;
+        if (kind!=1 || index>1 || ![pad respondsToSelector:center] || ![pad respondsToSelector:radius]) continue;
+        CGPoint c=((CGPoint (*)(id,SEL,int))objc_msgSend)(pad,center,(int)index);
+        CGFloat r=((CGFloat (*)(id,SEL,int))objc_msgSend)(pad,radius,(int)index);
+        CGPoint p=[touch locationInView:pad];
+        CGFloat dx=p.x-c.x,dy=c.y-p.y,dist=hypot(dx,dy);
+        if (!(r>0 && dist>r*0.08)) continue;
+        CGFloat scale=32767.0/MAX(r,dist);
+        axes[2*index]=(int)lrint(dx*scale);
+        axes[2*index+1]=(int)lrint(dy*scale);
+    }
+    return YES;
+}
+
 @implementation ForgeControlSurface
 
 - (CAShapeLayer *)key:(NSInteger)i {
@@ -574,6 +611,7 @@ BOOL ForgeInstallControls(void *raw, NSString *gameID, NSString *buttonPath,
     if (class_getSuperclass(controlsClass) != base) return NO;
     ForgeControlSurface *surface = [[ForgeControlSurface alloc] initWithFrame:pad.bounds];
     surface.pad = pad;
+    nroSurface=surface;
     surface.gear = gear;
     surface.layoutAllowed = layoutAllowed;
     surface.buttonPath = buttonPath;

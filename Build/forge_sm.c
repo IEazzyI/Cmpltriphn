@@ -8,7 +8,7 @@ typedef unsigned char Byte;
 #define FORGE_KERNEL(n) (((n) << 9) | 1u)
 #define SM(n) (((n) << 9) | 21u)
 #define TAG 0x4e580000u
-enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory, TimeService, ClockService, ZoneService, EventWriter, EventReader };
+enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory, TimeService, ClockService, ZoneService, EventWriter, EventReader, ForgeAudioManager, ForgeAudioStream };
 enum { Connect = 0x1f, Send = 0x21, Close = 0x16 };
 enum { Slots = 32 };
 typedef struct {
@@ -174,6 +174,9 @@ INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
             } else if (in[0] == 0x6c707061 && in[1] == 0x454f7465) {
                 moved = open_session(s, Applet);
                 rc = moved ? 0 : FORGE_KERNEL(105);
+            } else if (s->io && in[0]==0x6f647561 && in[1]==0x753a7475) { // audout:u
+                moved=open_session(s,ForgeAudioManager);
+                rc=moved?0:FORGE_KERNEL(105);
             } else if (s->io && in[0]==0x656d6974 && in[1]==0x753a) { // time:u
                 moved = open_session(s,TimeService);
                 rc = moved ? 0 : FORGE_KERNEL(105);

@@ -10,13 +10,19 @@
 typedef struct { char name[0x301]; Byte pad[3],type,reserved[3]; U64 size; } GuestEntry;
 _Static_assert(sizeof(GuestEntry)==0x310,"FsDirectoryEntry");
 typedef struct {
-    int plusOne;
+    int plusOne,parentPlusOne;
+    U32 volume;
+    char save[160];
     GuestEntry *rows;
     U32 count,capacity;
 } OpenObject;
 static OpenObject opened[256];
 
 static void forget(U32 id) {
+    if (opened[id].parentPlusOne) {
+        for (U32 i=3;i<256;i++) if (opened[i].volume==id) forget(i);
+        close(opened[id].parentPlusOne-1);
+    }
     if (opened[id].plusOne) close(opened[id].plusOne-1);
     free(opened[id].rows);
     opened[id]=(OpenObject){0};
@@ -46,7 +52,7 @@ static int game_root(const char *volume) {
     if (!home) return -1;
     int root=open(home,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     const char *parts[]={"Library","Application Support","NXForgeGG",tid,volume};
-    for (unsigned i=0;root>=0 && i<5;i++) {
+    for (unsigned i=0;root>=0 && i<(volume?5u:4u);i++) {
         int next=subdir(root,parts[i],1);
         close(root); root=next;
     }
@@ -201,6 +207,115 @@ static int clear_tree(int fd,unsigned depth) {
     }
     closedir(dir); return rc;
 }
+// Only save-data mounts use a working tree. The public SD volume remains
+// write-through. A snapshot is durable before the committed tree is replaced.
+static int erase_snapshot(int root,const char *name) {
+    int d=subdir(root,name,0);
+    if (d<0) return errno==ENOENT?0:-1;
+    int rc=clear_tree(d,0); close(d);
+    return rc?rc:unlinkat(root,name,AT_REMOVEDIR);
+}
+static int clone_regular(int src,int dst,const char *name) {
+    int a=openat(src,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (a<0) return -1;
+    int b=openat(dst,name,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW|O_CLOEXEC,0600);
+    if (b<0) {close(a); return -1;}
+    Byte *buf=malloc(65536);
+    int rc=-1;
+    while (buf) {
+        ssize_t n=read(a,buf,65536);
+        if (n<0 && errno==EINTR) continue;
+        if (!n) {rc=fsync(b); break;}
+        if (n<0) break;
+        ssize_t k=0;
+        while (k<n) {
+            ssize_t m=write(b,buf+k,n-k);
+            if (m<0 && errno==EINTR) continue;
+            if (m<=0) break;
+            k+=m;
+        }
+        if (k<n) break;
+    }
+    free(buf); close(a);
+    if (close(b)) rc=-1;
+    return rc;
+}
+static int snapshot_tree(int src,int dst,unsigned depth) {
+    if (depth>64) return -1;
+    int fd=subdir(src,".",0);
+    if (fd<0) return -1;
+    DIR *d=fdopendir(fd);
+    if (!d) {close(fd);return -1;}
+    int rc=-1;
+    for (;;) {
+        errno=0; struct dirent *e=readdir(d);
+        if (!e) { if (!errno) rc=fsync(dst); break; }
+        const char *n=e->d_name;
+        if (!strcmp(n,".") || !strcmp(n,"..")) continue;
+        struct stat st;
+        if (fstatat(src,n,&st,AT_SYMLINK_NOFOLLOW)) break;
+        if (S_ISDIR(st.st_mode)) {
+            int a=subdir(src,n,0), b=subdir(dst,n,1);
+            int failed=a<0 || b<0 || snapshot_tree(a,b,depth+1);
+            if (a>=0) close(a);
+            if (b>=0) close(b);
+            if (failed) break;
+        } else if (!S_ISREG(st.st_mode) || clone_regular(src,dst,n)) break;
+    }
+    closedir(d); return rc;
+}
+static int begin_save(U32 id,const char *name) {
+    for (U32 i=3;i<256;i++) if (!strcmp(opened[i].save,name)) return -1;
+    int root=game_root(NULL);
+    if (root<0) return -1;
+    char work[192],prev[192];
+    snprintf(work,sizeof(work),"%s.work",name);
+    snprintf(prev,sizeof(prev),"%s.prev",name);
+    int src=subdir(root,name,0);
+    if (src<0 && errno==ENOENT) {
+        if (renameat(root,prev,root,name) && errno!=ENOENT) { close(root); return -1; }
+        src=subdir(root,name,1);
+    }
+    int dst=-1;
+    if (src>=0 && !erase_snapshot(root,work)) {
+        dst=subdir(root,work,1);
+        if (dst>=0 && snapshot_tree(src,dst,0)) { close(dst); dst=-1; }
+    }
+    if (src>=0) close(src);
+    if (dst<0) close(root);
+    else {
+        opened[id].parentPlusOne=root+1;
+        snprintf(opened[id].save,sizeof(opened[id].save),"%s",name);
+    }
+    return dst;
+}
+static U32 commit_save(U32 id) {
+    OpenObject *mount=&opened[id];
+    int parent=mount->parentPlusOne-1;
+    const char *name=mount->save;
+    char next[192],prev[192];
+    snprintf(next,sizeof(next),"%s.next",name);
+    snprintf(prev,sizeof(prev),"%s.prev",name);
+    if (erase_snapshot(parent,next)) return FORGE_KERNEL(115);
+    int dst=subdir(parent,next,1);
+    if (dst<0) return FORGE_KERNEL(115);
+    int rc=snapshot_tree(mount->plusOne-1,dst,0);
+    close(dst);
+    if (rc) return FORGE_KERNEL(115);
+    // Recover a failed publication before pruning the prior version.
+    struct stat st;
+    if (fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW) &&
+        (errno!=ENOENT || renameat(parent,prev,parent,name))) return FORGE_KERNEL(115);
+    if (erase_snapshot(parent,prev) || renameat(parent,name,parent,prev)) return FORGE_KERNEL(115);
+    if (renameat(parent,next,parent,name)) {
+        (void)renameat(parent,prev,parent,name);
+        return FORGE_KERNEL(115);
+    }
+    if (fsync(parent)) return FORGE_KERNEL(115);
+    (void)erase_snapshot(parent,prev);
+    return 0;
+}
+
 static U32 volume_path(U32 id,U32 cmd,volatile U32 *in,U32 bytes,char *path,char *to,U32 *child,U64 *out) {
     int idx=id==2?lookup(path):-1;
     const char *name=strrchr(path,'/')+1;
@@ -253,6 +368,7 @@ static U32 volume_path(U32 id,U32 cmd,volatile U32 *in,U32 bytes,char *path,char
             if (fd<0) goto end;
             opened[obj].plusOne=fd+1; io.objects[obj]=FORGE_LOCAL;
         }
+        opened[obj].volume=id;
         *child=obj; rc=0; goto end;
     }
     // A packaged resource cannot be renamed/deleted through the save volume.

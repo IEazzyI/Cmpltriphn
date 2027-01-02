@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.12"
+VERSION = "0.16.13"
 
 
 def replace_once(path, old, new):
@@ -129,7 +129,8 @@ def port_native(base):
             assert_eq!(port.forge_ipc, [Some(handler), None]);
             assert!(start > handler);
         }
-        assert_eq!(port.gates.len(), 11); // fallback handles still reach the host
+        assert_eq!(port.gates.len(), 12);
+        assert_eq!(port.gates.iter().filter(|g| g.arg == 0x18).count(), 2); // fallback handles still reach the host
     }
 
     fn minimal_rw<'o>(opts: &'o Options) -> Rw<'o> {""")
@@ -147,7 +148,7 @@ def port_native(base):
     if src.file_name().and_then(|s| s.to_str()) == Some("main") {
         let mut hdr = [0u8; 20];
         if fs::File::open(src)?.read_exact(&mut hdr).is_ok() && &hdr[16..] == b"NRO0" {
-            h.update(b"\0forge-libnx-v8-libnx-saves-events");
+            h.update(b"\0forge-libnx-v9-libnx-mixed-wait");
         }
     }""")
     split = crates/"ibuilder-shadersplit/src"
@@ -389,6 +390,7 @@ def ui(base):
                  'Self.writeCompanions(game: game, folder: folder, imageName: imageName, romfs: besideImage, linkRomfsFrom: linkRomfs,')
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
+    shutil.copyfile(ROOT/"Build/ForgeAudio.h", app/"App/ForgeAudio.h")
     shutil.copyfile(ROOT/"Build/ForgeFS.h", app/"App/ForgeFS.h")
     shutil.copyfile(ROOT/"Build/ForgeIO.m", app/"App/ForgeIO.m")
     shutil.copyfile(ROOT/"Build/forge_sm.c", app/"App/ForgeSM.h")

@@ -124,7 +124,7 @@ static U32 fs_request(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
             if (!mount_image()) return FORGE_MISSING;
             if (io.mounted) return FORGE_KERNEL(105);
         }
-        int fd=game_root(name);
+        int fd=cmd==51?begin_save(obj,name):game_root(name);
         if (fd<0 && obj!=2) return FORGE_KERNEL(115);
         if (obj==2) io.mounted=1;
         opened[obj].plusOne=fd+1; io.objects[obj]=FORGE_MOUNT;
@@ -133,7 +133,8 @@ static U32 fs_request(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
     if (id>=256 || id<2 || !io.objects[id]) return FORGE_KERNEL(114);
     if (io.objects[id]==FORGE_MOUNT) {
         if (cmd==10) {
-            for (U32 i=3;i<256;i++) if (io.objects[i]==FORGE_LOCAL && (io.modes[i]&2) && fsync(opened[i].plusOne-1))
+            if (id!=2) return commit_save(id);
+            for (U32 i=3;i<256;i++) if (opened[i].volume==id && io.objects[i]==FORGE_LOCAL && (io.modes[i]&2) && fsync(opened[i].plusOne-1))
                 return FORGE_KERNEL(115);
             return 0;
         }
@@ -160,13 +161,20 @@ static U32 fs_request(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
     return 0;
 }
 
+static struct { U32 reader,writer,ready; } events[Slots];
+#include "ForgeAudio.h"
+
 static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
     if (!t) return FORGE_KERNEL(115);
     U32 kind=t[0]&65535, flags=t[1], type=entry&31, words=flags&1023;
     if (kind==2 && !flags) return 0;
     if (kind<4 || kind>7 || (flags&0x7ffffc00)) return FORGE_KERNEL(115);
     U32 pid=flags>>31, start=pid?5:2, descriptor=0;
-    if (pid && t[2]!=1) return FORGE_KERNEL(115);
+    U32 audioOpen=type==ForgeAudioManager && (t[0]>>16)==0x110;
+    if (audioOpen) {
+        if (!pid || t[2]!=3 || t[5]!=0xffff8001) return FORGE_KERNEL(115);
+        start=9; // special header, PID, process handle, input A, then output B
+    } else if (pid && t[2]!=1) return FORGE_KERNEL(115);
     U64 addr=0,len=0,addr2=0,len2=0;
     if ((t[0]>>16)==1 || (t[0]>>16)==2) {
         U32 x=t[start]; descriptor=1;
@@ -177,7 +185,7 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
             addr2=t[start+1]|((U64)((x>>12)&15)<<32)|((U64)((x>>6)&63)<<36);
             len2=x>>16; start+=2;
         }
-    } else if ((t[0]>>16)==0x100 || (t[0]>>16)==0x10) {
+    } else if (audioOpen || (t[0]>>16)==0x100 || (t[0]>>16)==0x10) {
         U32 b=t[start+2]; descriptor=(t[0]>>16)==0x10?3:2;
         addr=t[start+1]|((U64)(b>>28)<<32)|((U64)((b>>2)&0x3fffff)<<36);
         len=t[start]|((U64)((b>>24)&15)<<32); start+=3;
@@ -200,6 +208,10 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
     if (t[off]!=0x49434653) return FORGE_KERNEL(115);
     U32 cmd=t[off+2], rc=FORGE_KERNEL(33), child=0, handle=0, copy=0;
     U64 value=0;
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+    if (!control && (type==ForgeAudioManager || type==ForgeAudioStream))
+        return audio_cmd(s,type,cmd,t+off+4,bytes,addr,len,descriptor,t);
+#endif
     if (control) {
         if (cmd==3) { value=0x400; rc=0; }
         else if (!cmd && type==Fs) {
@@ -280,7 +292,7 @@ static void focus(U32 lost) {
     pthread_mutex_unlock(&mutex);
 }
 
-static struct { U32 reader,writer,ready; } events[Slots];
+
 
 static U32 create_pair(State *s,U64 *r) {
     U32 w=open_session(s,EventWriter);
@@ -295,6 +307,59 @@ static U32 create_pair(State *s,U64 *r) {
     events[h&31].ready=0;
     r[1]=w; r[2]=h;
     return 0;
+}
+
+// AAPCS64 returns this two-word result in x0/x1, the same registers used
+// by svcWaitSynchronization. Never pass a virtual handle to the host gate.
+typedef struct { U64 result,index; } HostWaitResult;
+typedef HostWaitResult (*HostWait)(U64,const U32 *,U64,long long);
+
+static U64 monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (U64)ts.tv_sec*1000000000+ts.tv_nsec;
+}
+
+static U32 wait_mixed(State *s,const U32 *handles,U32 count,long long timeout,U64 *index,HostWait host) {
+    if (!host) return FORGE_KERNEL(33);
+    U32 native[64],original[64],n=0;
+    for (U32 i=0;i<count;i++) if ((handles[i]&0xffff0000u)!=TAG) {
+        native[n]=handles[i]; original[n++]=i;
+    }
+    U64 start=monotonic_ns();
+    for (;;) {
+        U32 ready=count;
+        for (U32 i=0;i<count;i++) {
+            U32 h=handles[i];
+            if ((h&0xffff0000u)!=TAG) continue;
+            U32 type=event_type(s,h);
+            if (type!=MessageEvent && type!=EventReader) return FORGE_KERNEL(114);
+            if (ready==count && (type==MessageEvent?io.pending:events[h&31].ready)) ready=i;
+        }
+        if (ready<original[0]) { *index=ready; return 0; }
+        U64 elapsed=monotonic_ns()-start;
+        // Short bounded host waits let concurrent guest signals make progress.
+        U64 slice=2000000;
+        if (timeout>=0) {
+            U64 left=elapsed>=(U64)timeout?0:(U64)timeout-elapsed;
+            if (left<slice) slice=left;
+        }
+        U32 limit=n;
+        if (ready<count) {
+            slice=0;
+            while (limit && original[limit-1]>ready) limit--;
+        }
+        pthread_mutex_unlock(&mutex);
+        HostWaitResult result=host(0,native,limit,(long long)slice);
+        pthread_mutex_lock(&mutex);
+        if (!result.result) {
+            if (result.index>=limit) return FORGE_KERNEL(114);
+            *index=original[result.index]; return 0;
+        }
+        if (result.result!=FORGE_KERNEL(117)) return (U32)result.result;
+        if (ready<count) { *index=ready; return 0; }
+        if (!slice) return FORGE_KERNEL(117);
+    }
 }
 
 static U32 wait_events(State *s,U32 *handles,U32 count,long long timeout,U64 *index) {
@@ -340,9 +405,10 @@ static void pad_sample(U64 buttons,int lx,int ly,int rx,int ry,int connected) {
 }
 
 #if defined(__APPLE__) && !defined(FORGE_TEST)
+extern BOOL ForgeReadTouchPad(uint64_t *buttons,int *axes);
 static void poll_pad(void) {
     GCExtendedGamepad *p=GCController.controllers.firstObject.extendedGamepad;
-    U64 bits=0;
+    uint64_t bits=0;
     if (p) {
         GCControllerButtonInput *keys[]={p.buttonB,p.buttonA,p.buttonY,p.buttonX,
             p.leftThumbstickButton,p.rightThumbstickButton,p.leftShoulder,p.rightShoulder,
@@ -350,9 +416,12 @@ static void poll_pad(void) {
             p.dpad.left,p.dpad.up,p.dpad.right,p.dpad.down};
         for (unsigned i=0;i<16;i++) if (keys[i].isPressed) bits|=1ull<<i;
     }
-    pthread_mutex_lock(&mutex);
-    pad_sample(bits,p.leftThumbstick.xAxis.value*32767,p.leftThumbstick.yAxis.value*32767,
-               p.rightThumbstick.xAxis.value*32767,p.rightThumbstick.yAxis.value*32767,p!=nil);
+    int axes[4]={(int)(p.leftThumbstick.xAxis.value*32767),(int)(p.leftThumbstick.yAxis.value*32767),
+                 (int)(p.rightThumbstick.xAxis.value*32767),(int)(p.rightThumbstick.yAxis.value*32767)};
+    BOOL overlay=ForgeReadTouchPad(&bits,axes);
+    if (pthread_mutex_trylock(&mutex)) return;
+    if (io.focusLost) pad_sample(0,0,0,0,0,overlay || p!=nil);
+    else pad_sample(bits,axes[0],axes[1],axes[2],axes[3],overlay || p!=nil);
     pthread_mutex_unlock(&mutex);
 }
 #endif
@@ -371,7 +440,12 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         U32 tagged=0;
         for (U32 i=0;i<count;i++) if ((handles[i]&0xffff0000u)==TAG) tagged++;
         if (!tagged) return 0;
-        if (tagged!=count) { r[0]=FORGE_KERNEL(33); return 1; }
+        if (tagged!=count) {
+            pthread_mutex_lock(&mutex);
+            r[0]=wait_mixed(s,handles,count,(long long)r[3],&r[1],(HostWait)(uintptr_t)r[21]);
+            pthread_mutex_unlock(&mutex);
+            return 1;
+        }
         h=handles[0];
     }
     U32 type=event_type(s,h);
@@ -382,7 +456,20 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
     U32 rc=FORGE_KERNEL(114);
     pthread_mutex_lock(&mutex);
     if (event_type(s,h)!=type) goto done;
-    if (svc==0x18) {
+    if (svc==Send && type==Client && t && t[0]==4 && t[1]==10 &&
+        t[4]==0x49434653 && t[6]==1) {
+        U32 name[2]={t[8],t[9]};
+        U32 *slot=&s->slots[h&31];
+        rc=dispatch(s,slot,LOAD(slot),t);
+        static U32 budget=64;
+        if (budget) {
+            budget--;
+            char label[9]={0};
+            memcpy(label,name,8);
+            for (int i=0;i<8;i++) if (label[i] && (label[i]<32 || label[i]>126)) label[i]='?';
+            fprintf(stderr,"[NXForgeGG] NRO sm %.8s result=0x%x\n",label,rc?rc:t[6]);
+        }
+    } else if (svc==0x18) {
         rc=wait_events(s,handles,count,(long long)r[3],&r[1]);
     } else if (svc==0x17 && type==MessageEvent) {
         rc=io.pending?0:FORGE_KERNEL(125);
@@ -391,6 +478,7 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         if (CAS(slot,old,old&0xffe0)) {
             rc=0;
             if (type==EventReader) events[h&31].reader=0;
+            if (sound.reader==h) sound.reader=0;
             if (type==EventWriter) for (U32 i=0;i<Slots;i++)
                 if (events[i].writer==h) events[i].writer=0;
         }
@@ -415,6 +503,12 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         if (!rc && cmd==1 && io.pending) {
             io.pending=0; t[10]=0; t[12]=15; // FocusStateChanged
         }
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+    } else if (svc==Close && type==ForgeAudioStream) {
+        close_pcm();
+        pthread_mutex_unlock(&mutex);
+        return 0;
+#endif
     } else if (svc==Send && type>=Fs && type!=HidMemory) {
         U32 *slot=&s->slots[h&(Slots-1)];
         rc=io_send(s,slot,LOAD(slot),t);

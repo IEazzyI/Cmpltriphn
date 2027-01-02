@@ -190,9 +190,22 @@ mod tests {
 // platform calls. Keep one copy per reachable patch area. Guest code can
 // reach either area on a large NRO, but they share one session table.
 const SM: &[u8] = include_bytes!("forge_sm.bin");
-const FRAME: i64 = 176;
+// The app adapter may use SIMD even though the guest-side dispatcher
+// does not. SVC preserves all guest vector registers across that call.
+const FRAME: i64 = 176 + 32 * 16;
+fn vector_pair(i: u32, load: bool) -> u32 {
+    let opcode = if load { 0xad40_0000 } else { 0xad00_0000 };
+    opcode | ((11+i)<<15) | ((i+1)<<10) | (31<<5) | i
+}
+#[test]
+fn forge_libnx_simd_frame() {
+    assert_eq!(vector_pair(0,false),0xad05_87e0);
+    assert_eq!(vector_pair(30,true),0xad54_fffe);
+    assert_eq!(FRAME,688);
+}
 pub const EXTRA_BSS: i64 = 272;
 fn restore(rw: &mut Rw<'_>) {
+    for i in (0..32u32).step_by(2) { rw.emit(vector_pair(i,true)); }
     rw.emit(asm::ldrx(9, 31, 20));
     rw.emit(0xd51b_4209); // msr nzcv, x9
     for i in (0..18u32).step_by(2) {
@@ -215,14 +228,32 @@ pub fn ipc_site(rw: &mut Rw<'_>, svc: u32, resume: i64) -> Res<i64> {
             pc
         }
     };
+    // Mixed WaitSynchronization needs an ordinary callable host gate.
+    // The handler receives its address in the unused last frame word.
+    let wait = rw.here();
+    if svc == 0x18 {
+        rw.emit(asm::stp_pre(29,30,31,-16));
+        rw.emit_gate_call()?;
+        rw.emit(asm::blr(30));
+        let ret = rw.here();
+        rw.emit(asm::ldp_post(29,30,31,16));
+        rw.emit(0xd65f_03c0);
+        rw.gates.push(crate::rewriter::Gate { ret, kind:"svc", arg:0x18, orig:resume-4 });
+    }
     let start = rw.here();
     rw.emit(asm::subi(31, 31, FRAME as u32, 0));
     for i in (0..18u32).step_by(2) {
         rw.emit(asm::stp(i, i+1, 31, i as i64 * 8));
     }
     rw.emit(asm::stp(29, 30, 31, 144));
+    for i in (0..32u32).step_by(2) { rw.emit(vector_pair(i,false)); }
     rw.emit(0xd53b_4209); // mrs x9, nzcv
     rw.emit(asm::strx(9, 31, 20));
+    if svc == 0x18 {
+        rw.emit(asm::adrp(9,rw.here(),wait)?);
+        rw.emit(asm::addi(9,9,(wait & 4095) as u32,0));
+        rw.emit(asm::strx(9,31,21));
+    }
     rw.emit(asm::addi(0, 31, 0, 0)); // register frame
     rw.emit(asm::mrs_tpidrro(1));
     rw.emit_slot_addr(1, 9, crate::rewriter::KEY_KTLR)?;
