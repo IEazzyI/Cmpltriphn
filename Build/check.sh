@@ -9,6 +9,9 @@ swiftc App/ForgePort.swift Tests/PortChecks.swift -o "$RUNNER_TEMP/port-checks"
 python3 Tests/test_distribution.py
 bash .engine/scripts/gate-swift-tests.sh
 python3 Build/prepare.py ui .engine
+system_dir=.engine/ios-app/HyperCore/System
+swiftc "$system_dir/LogRedactor.swift" "$system_dir/AirReportLogic.swift" Tests/DiagnosticChecks.swift -o "$RUNNER_TEMP/diagnostic-checks"
+"$RUNNER_TEMP/diagnostic-checks"
 # Exercise the actual patched export planner without the device-only signing code.
 sed -n '/^struct ExportPlanInfo: Equatable {$/,/^}$/p' .engine/ios-app/HyperCore/System/IPAExport.swift > "$RUNNER_TEMP/ExportPlanInfo.swift"
 swiftc -D FORGE_EXPORT_PLAN App/ForgeRules.swift "$RUNNER_TEMP/ExportPlanInfo.swift" Tests/main.swift -o "$RUNNER_TEMP/forge-tests"

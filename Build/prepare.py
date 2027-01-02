@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.6"
+VERSION = "0.16.7"
 
 
 def replace_once(path, old, new):
@@ -313,8 +313,6 @@ def strings(loc):
         '"Vérifier l\'export IPA dans ${applicationName}" = "Проверить экспорт IPA в ${applicationName}";\n')
     # Change only displayed values, never the lookup keys or identifiers used by the engine.
     for table in loc.glob("*.lproj/*.strings"):
-        if table.parent == ru:
-            continue
         def display(m):
             value = m[2].replace("ibuilder_create", "NXForgeGG").replace("dev.ibuildernx.game", ID+".game")
             value = re.sub(r"(?i)\biBuilder(?:NX)?\b", "NXForgeGG", value)
@@ -322,6 +320,37 @@ def strings(loc):
             return m[1]+value+'";'
         table.write_text(re.sub(r'^("(?:[^"\\]|\\.)*"\s*=\s*")(.*)";$', display, table.read_text(), flags=re.M))
     print(f"Russian overrides: {len(seen)}")
+
+
+def brand_ui(app):
+    # Keep Swift localization keys paired with their translated tables.
+    # Do not rename ABI symbols, stored preferences, service IDs or URLs.
+    product = re.compile(r"(?<![\w/])iBuilder(?:NX)?\b")
+    for ext in ("swift", "strings", "m", "mm"):
+        for source in app.rglob("*." + ext):
+            if "Licenses" in source.parts or source.name == "LicensesView.swift":
+                continue
+            before = source.read_text()
+            after = product.sub("NXForgeGG", before)
+            if before != after:
+                source.write_text(after)
+
+    # Old engine logs can contain mixed-case names and C symbol prefixes.
+    # Only change the presentation copy, after privacy redaction on export.
+    replace_once(app/"System/LogRedactor.swift", "        return redactPublicIPv4(s)", """
+        return displayText(redactPublicIPv4(s))
+    }
+
+    static func displayText(_ text: String) -> String {
+        text.replacingOccurrences(of: "ibuilder(?:nx)?", with: "NXForgeGG",
+                                  options: [.regularExpression, .caseInsensitive])""")
+    replace_once(app/"Engine/LogPane.swift", "Text(verbatim: tail(text))",
+                 "Text(verbatim: LogRedactor.displayText(tail(text)))")
+    replace_once(app/"System/DiagnosticLogs.swift", 'return s.isEmpty ? "NXForgeGG" : s',
+                 'return s.isEmpty ? "NXForgeGG" : LogRedactor.displayText(s)')
+    for name in ("AirReportLogic", "DiagnosticLogs"):
+        if re.search("ibuilder", (app/"System"/(name+".swift")).read_text(), re.I):
+            raise RuntimeError(f"Old diagnostics branding in {name}")
 
 
 def ui(base):
@@ -505,6 +534,7 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
     strings(app/"Localization")
     for source in (ROOT/"App").glob("*.swift"):
         shutil.copyfile(source, app/"App"/source.name)
+    brand_ui(app)
     verify = base/"scripts/verify-ipa.sh"
     replace_once(verify, 'EXPECT_ID="dev.ibuilder.app"', f'EXPECT_ID="{ID}"')
     replace_once(verify, 'EXPECT_NAME="iBuilderNX"', 'EXPECT_NAME="NXForgeGG"')
