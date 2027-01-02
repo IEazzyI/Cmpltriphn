@@ -111,6 +111,19 @@ static void check_am(U32 sm) {
     assert(!call(Close,h) && !call(Close,event));
 }
 static void check_io(U32 sm) {
+    request(4,1,0x656d6974,0x753a,0);
+    assert(!send_msg(sm));
+    U32 clockRoot=tls[3], clocks[5];
+    for (unsigned i=0;i<5;i++) {
+        request(4,i,0,0,0); assert(!send_msg(clockRoot));
+        clocks[i]=tls[3];
+    }
+    request(4,0,0,0,0);
+    assert(!send_msg(clocks[0]) && tls[8]>1600000000);
+    request(4,101,0,0,0);
+    assert(!send_msg(clocks[3]) && tls[8]==0x010107b2 && tls[12]==0x435455);
+    for (unsigned i=0;i<5;i++) assert(!call(Close,clocks[i]));
+    assert(!call(Close,clockRoot));
     char path[]="/tmp/forge-test-XXXXXX";
     int fd=mkstemp(path);
     assert(fd>=0);
@@ -137,6 +150,14 @@ static void check_io(U32 sm) {
     assert(!call(Send,clone) && !tls[10] && tls[12]==2);
     unlink(path);
     assert(lookup("/../data")==-1 && lookup("/data")==1 && lookup("/missing")==-1);
+    U32 dir=0, filter=3; U64 total=0;
+    assert(!fs_call(2,9,&filter,4,0,(U64)"/",2,1,&dir,&total));
+    assert(am(clone,dir,1,0,0)==1);
+    Byte row[0x310];
+    assert(!fs_call(dir,0,NULL,0,0,(U64)row,sizeof(row),2,&filter,&total));
+    assert(total==1 && !strcmp((char *)row,"data") && row[0x304]==1 && row[0x308]==5);
+    total=0;
+    assert(!fs_call(dir,0,NULL,0,0,(U64)row,sizeof(row),2,&filter,&total) && !total);
     char name[]="/data", buf[8]={0};
     U32 child=0, mode=1;
     U64 count=0;
@@ -220,5 +241,5 @@ int main(void) {
     for (unsigned i=4;i<Slots;i++) assert(connect_sm());
     x[1] = (U64)module.name;
     assert(call(Connect,0) == KERNEL(105));
-    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, FS, HID, focus, invalid requests and exhaustion passed");
+    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, HID, focus, invalid requests and exhaustion passed");
 }

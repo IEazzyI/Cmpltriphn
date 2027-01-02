@@ -54,7 +54,7 @@ const EXPORTS: [&str; 9] = [
 const HOST_MOD: usize = 0x60;
 fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64, bridge: i64) -> Res<()> {
     let orig = word(b,4) as usize;
-    if orig < 128 || orig + 28 > b.len() || storage < 176 || storage & 7 != 0 {
+    if orig < 128 || orig + 28 > b.len() || storage < 240 || storage & 7 != 0 {
         return Err(Fail::new("libnx: invalid module layout"));
     }
     let at = |buf: &Vec<u8>| start + buf.len() as i64;
@@ -67,7 +67,7 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64, bridge: i64)
     // Give a real, writable HBABI config in guest BSS: MainThreadHandle and
     // the zero-initialized EndOfList. Do not write into sealed code pages.
     // ConfigEntry = { u32 Key, u32 Flags, u64 Value[2] } (24 bytes).
-    let config = ((storage - 128) - 48) & !7;
+    let config = ((storage - 192) - 48) & !7;
     if config < 128 { return Err(Fail::new("libnx: insufficient guest BSS for HBABI")); }
     const RET: u32 = 0xd65f_03c0;
     for ins in [RET, asm::adrp(9,init,storage)?, asm::strx(0,9,slot), RET,
@@ -82,7 +82,7 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64, bridge: i64)
                 asm::adrp(11,main+48,bridge)?,
                 asm::ldrx(12,11,((bridge & 4095)/8) as u32),
                 asm::strx(31,11,((bridge & 4095)/8) as u32),
-                asm::strx(12,0,15), // config + 48 + offsetof(State,io)
+                asm::strx(12,0,23), // config + 48 + offsetof(State,io)
                 asm::b(main+64,0)?] {
         area.extend_from_slice(&ins.to_le_bytes());
     }
@@ -171,13 +171,13 @@ mod tests {
                     // nnMain passes a real HBABI pointer (not x0=NULL),
                     // initializes MainThreadHandle and enters the NRO CRT.
                     let start = branch - 64;
-                    assert_eq!(word(&area,start+60),0xf900_3c0c);
+                    assert_eq!(word(&area,start+60),0xf900_5c0c);
                     assert_eq!(word(&area,start+16),0xd280_002a);
                     assert_eq!(word(&area,start+20),asm::strx(10,0,0));
                     assert_eq!(word(&area,start+24),0xf900_0401); // str x1,[x0,#8]
                     for i in 2..6 { assert_eq!(word(&area,start+20+i*4),0xf900_001f | ((i as u32)<<10)); }
                     assert_eq!(word(&area,start+44),0x9280_0001);
-                    let slot = (0x4228i64 & !7) - 128 - 48;
+                    let slot = (0x4228i64 & !7) - 192 - 48;
                     assert_eq!(word(&area,start+8),asm::adrp(0, off+start as i64+8,slot).unwrap());
                     assert_eq!(word(&area,start+12),asm::addi(0,0,(slot & 4095) as u32,0));
                 }
@@ -191,7 +191,7 @@ mod tests {
 // reach either area on a large NRO, but they share one session table.
 const SM: &[u8] = include_bytes!("forge_sm.bin");
 const FRAME: i64 = 176;
-pub const EXTRA_BSS: i64 = 208;
+pub const EXTRA_BSS: i64 = 272;
 fn restore(rw: &mut Rw<'_>) {
     rw.emit(asm::ldrx(9, 31, 20));
     rw.emit(0xd51b_4209); // msr nzcv, x9
@@ -227,7 +227,7 @@ pub fn ipc_site(rw: &mut Rw<'_>, svc: u32, resume: i64) -> Res<i64> {
     rw.emit(asm::mrs_tpidrro(1));
     rw.emit_slot_addr(1, 9, crate::rewriter::KEY_KTLR)?;
     rw.emit(asm::ldrx(1, 1, 0)); // libnx armGetTls(): guest TPIDRRO_EL0
-    let state = ((rw.data_end - 8) & !7) - 128;
+    let state = ((rw.data_end - 8) & !7) - 192;
     rw.emit(asm::adrp(2, rw.here(), state)?);
     rw.emit(asm::addi(2, 2, (state & 4095) as u32, 0));
     rw.emit(0x5280_0003 | (svc << 5)); // movz w3, svc

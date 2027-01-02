@@ -27,6 +27,7 @@ static struct {
     int fd; U64 dataEnd, count, poolSize;
     Node *nodes;
     U32 objects[256]; // node + 1, IDs 1 and 2 reserved
+    U32 modes[256], cursors[256];
     U32 registered, mounted, styles, active, focusLost, pending;
     U64 hid, sample;
 } io = {.fd=-1,.styles=1};
@@ -94,6 +95,36 @@ static int copy_in(void *out,U64 addr,size_t len) {
 #endif
 }
 
+static int copy_out(U64 addr,void *src,U32 len) {
+    if (!addr || addr+len<addr) return 0;
+#if defined(__APPLE__) && !defined(FORGE_TEST)
+    return vm_write(mach_task_self(),addr,(vm_offset_t)src,len)==0;
+#else
+    memcpy((void *)addr,src,len); return 1;
+#endif
+}
+
+static U32 list_dir(U32 id,Node dir,U32 cmd,U32 descriptor,U64 addr,U64 len,U64 *out) {
+    if (dir.a>io.count || dir.b>io.count-dir.a) return KERNEL(115);
+    if (cmd>1 || (cmd==0 && (descriptor!=2 || addr+len<addr))) return KERNEL(33);
+    U32 i=cmd?0:io.cursors[id], mode=io.modes[id];
+    for (; i<dir.b; i++) {
+        Node f=io.nodes[dir.a+i];
+        if (!(mode&(f.file?2u:1u))) continue;
+        if (cmd) { ++*out; continue; }
+        if (len<0x310) break;
+        if (f.len>0x300 || (U64)f.name+f.len>io.poolSize || f.file>1) return KERNEL(115);
+        Byte row[0x310]={0};
+        memcpy(row,(Byte *)(io.nodes+io.count)+f.name,f.len);
+        row[0x304]=f.file;
+        if (f.file && !(mode>>31)) memcpy(row+0x308,&f.b,8);
+        if (!copy_out(addr,row,sizeof(row))) return KERNEL(115);
+        ++*out; addr+=sizeof(row); len-=sizeof(row);
+    }
+    if (!cmd) io.cursors[id]=i;
+    return 0;
+}
+
 static U32 fs_call(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
                    U64 addr,U64 len,U32 descriptor,U32 *child,U64 *out) {
     if (id==1 && cmd==1 && pid && bytes==8) { io.registered=1; return 0; }
@@ -102,20 +133,24 @@ static U32 fs_call(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
         if (!mount_image()) return 0x202;
         io.mounted=1; *child=2; return 0;
     }
-    if (id==2 && io.mounted && (cmd==7 || cmd==8) && descriptor==1) {
+    if (id==2 && io.mounted && (cmd==7 || cmd==8 || cmd==9) && descriptor==1) {
         char path[0x302];
         if (!len || len>sizeof(path) || !copy_in(path,addr,len) || !memchr(path,0,len)) return KERNEL(115);
         int index=lookup(path);
         if (index<0) return 0x202;
         if (cmd==7) { *out=io.nodes[index].file; return 0; }
-        if (bytes<4 || in[0]!=1 || !io.nodes[index].file) return KERNEL(33);
+        if (bytes<4) return KERNEL(115);
+        if (cmd==8 && (in[0]!=1 || !io.nodes[index].file)) return KERNEL(33);
+        if (cmd==9 && (!(in[0]&3) || io.nodes[index].file)) return KERNEL(33);
         for (U32 i=3;i<256;i++) if (!io.objects[i]) {
+            io.modes[i]=in[0]; io.cursors[i]=0;
             io.objects[i]=index+1; *child=i; return 0;
         }
         return KERNEL(105);
     }
     if (id<3 || id>=256 || !io.objects[id]) return KERNEL(114);
     Node file=io.nodes[io.objects[id]-1];
+    if (!file.file) return list_dir(id,file,cmd,descriptor,addr,len,out);
     if (cmd==4) { *out=file.b; return 0; }
     if (cmd!=0 || bytes!=24 || descriptor!=2) return KERNEL(33);
     U64 pos=in[2]|((U64)in[3]<<32), size=in[4]|((U64)in[5]<<32);
@@ -174,6 +209,35 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
         } else if ((cmd==2 || cmd==4) && type==FsDomain) {
             handle=open_session(s,FsDomain); rc=handle?0:KERNEL(105);
         }
+    } else if (type==TimeService && cmd<=4) {
+        handle=open_session(s,cmd==3?ZoneService:ClockService);
+        if (handle && cmd==2) __atomic_fetch_or(&s->slots[handle&(Slots-1)],1u<<16,__ATOMIC_RELEASE);
+        rc=handle?0:KERNEL(105);
+    } else if (type==ClockService && cmd==0) {
+        struct timespec now;
+        int steady=(entry>>16)&1;
+        if (clock_gettime(steady?CLOCK_MONOTONIC:CLOCK_REALTIME,&now)) return KERNEL(115);
+        U64 seconds=now.tv_sec;
+        reply(t,0,0,(U32)seconds);
+        t[9]=seconds>>32;
+        t[1]=steady?14:10;
+        if (steady) {
+            t[10]=0x4e584647; t[11]=0x434c4f43; t[12]=0; t[13]=1;
+            t[14]=t[15]=0;
+        }
+        return 0;
+    } else if (type==ZoneService && cmd==101 && bytes>=8) {
+        time_t seconds=t[off+4]|((U64)t[off+5]<<32);
+        struct tm stamp;
+        if (!gmtime_r(&seconds,&stamp) || stamp.tm_year<-1900 || stamp.tm_year>63635)
+            return KERNEL(115);
+        reply(t,0,0,(U32)(stamp.tm_year+1900)|((U32)(stamp.tm_mon+1)<<16)|((U32)stamp.tm_mday<<24));
+        t[1]=16;
+        t[9]=stamp.tm_hour|(stamp.tm_min<<8)|(stamp.tm_sec<<16);
+        t[10]=stamp.tm_wday; t[11]=stamp.tm_yday;
+        t[12]=0x435455; // UTC
+        t[13]=t[14]=t[15]=t[16]=t[17]=0;
+        return 0;
     } else if (dom) {
         rc=fs_call(id,cmd,t+off+4,bytes,pid,addr,len,descriptor,&child,&value);
     } else if (type==Hid && cmd==0 && pid && bytes>=8) {
@@ -203,8 +267,8 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
 
 static U32 event_type(State *s,U32 h) {
     if ((h&0xffff0000u)!=TAG) return 0;
-    U32 slot=LOAD(&s->slots[h&15]);
-    return ((slot^h)&0xfff0)?0:slot&15;
+    U32 slot=LOAD(&s->slots[h&(Slots-1)]);
+    return ((slot^h)&0xffe0)?0:slot&15;
 }
 
 static void focus(U32 lost) {
@@ -288,32 +352,33 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
     } else if (svc==0x17 && type==MessageEvent) {
         rc=io.pending?0:KERNEL(125);
     } else if (svc==Close && type==MessageEvent) {
-        U32 *slot=&s->slots[h&15], old=LOAD(slot);
-        if (CAS(slot,old,old&0xfff0)) rc=0;
+        U32 *slot=&s->slots[h&(Slots-1)], old=LOAD(slot);
+        if (CAS(slot,old,old&0xffe0)) rc=0;
         pthread_cond_broadcast(&changed);
     } else if (svc==Send && type==Domain && t && (t[0]==4 || t[0]==6) &&
                t[1]>=12 && t[1]<=62 && t[4]==0x100001 && t[5]==Common &&
                t[8]==0x49434653 && (t[10]==1 || t[10]==9)) {
-        U32 cmd=t[10], *slot=&s->slots[h&15];
+        U32 cmd=t[10], *slot=&s->slots[h&(Slots-1)];
         rc=dispatch(s,slot,LOAD(slot),t);
         if (!rc && cmd==9) t[12]=!io.focusLost;
         if (!rc && cmd==1 && io.pending) {
             io.pending=0; t[10]=0; t[12]=15; // FocusStateChanged
         }
-    } else if (svc==Send && type>=Fs && type<=HidResource) {
-        U32 *slot=&s->slots[h&15];
+    } else if (svc==Send && type>=Fs && type!=HidMemory) {
+        U32 *slot=&s->slots[h&(Slots-1)];
         rc=io_send(s,slot,LOAD(slot),t);
 #if defined(__APPLE__) && !defined(FORGE_TEST)
     } else if (type==HidMemory && (svc==0x13 || svc==0x14)) {
-        if (r[2]!=0x40000 || !r[1] || (r[1]&0x3fff)) { rc=KERNEL(115); goto done; }
-        vm_address_t address=r[1];
+        if (r[2]!=0x40000 || r[1]<0x4000 || r[1]+0x44000<r[1] || (r[1]&0xfff)) { rc=KERNEL(115); goto done; }
+        vm_address_t address=r[1]&~0x3fffull;
+        vm_size_t extent=address==r[1]?0x40000:0x44000;
         if (svc==0x13 && !io.hid && r[3]==1) {
             // Fixed, without OVERWRITE: never replace an existing mapping.
-            if (vm_allocate(mach_task_self(),&address,0x40000,VM_FLAGS_FIXED)==0) {
-                io.hid=address; io.sample=0; rc=0;
+            if (vm_allocate(mach_task_self(),&address,extent,VM_FLAGS_FIXED)==0) {
+                io.hid=r[1]; io.sample=0; rc=0;
             } else rc=KERNEL(106);
-        } else if (svc==0x14 && io.hid==address) {
-            if (!vm_deallocate(mach_task_self(),address,0x40000)) {
+        } else if (svc==0x14 && io.hid==r[1]) {
+            if (!vm_deallocate(mach_task_self(),address,extent)) {
                 io.hid=0; rc=0;
             }
         }

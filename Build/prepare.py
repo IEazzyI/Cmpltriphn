@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.8"
+VERSION = "0.16.9"
 
 
 def replace_once(path, old, new):
@@ -145,7 +145,7 @@ def port_native(base):
     if src.file_name().and_then(|s| s.to_str()) == Some("main") {
         let mut hdr = [0u8; 20];
         if fs::File::open(src)?.read_exact(&mut hdr).is_ok() && &hdr[16..] == b"NRO0" {
-            h.update(b"\0forge-libnx-v6-libnx-ios-io");
+            h.update(b"\0forge-libnx-v7-libnx-time-fs");
         }
     }""")
     split = crates/"ibuilder-shadersplit/src"

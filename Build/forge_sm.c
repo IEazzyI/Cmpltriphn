@@ -8,17 +8,17 @@ typedef unsigned char Byte;
 #define KERNEL(n) (((n) << 9) | 1u)
 #define SM(n) (((n) << 9) | 21u)
 #define TAG 0x4e580000u
-enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory };
+enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory, TimeService, ClockService, ZoneService };
 enum { Connect = 0x1f, Send = 0x21, Close = 0x16 };
-enum { Slots = 16 };
+enum { Slots = 32 };
 typedef struct {
     U32 slots[Slots];  // generation and service type
     U32 config[2];
     U64 io; // iOS service adapter installed by the app before CRT startup
 } State;
-_Static_assert(__builtin_offsetof(State,io)==72, "NRO startup ABI");
+_Static_assert(__builtin_offsetof(State,io)==136, "NRO startup ABI");
 typedef U32 (*Adapter)(State *, U64 *, volatile U32 *, U32);
-_Static_assert(sizeof(State) <= 128, "guest state exceeds reserved BSS");
+_Static_assert(sizeof(State) <= 192, "guest state exceeds reserved BSS");
 #define LOAD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
 #define CAS(p, old, next) __atomic_compare_exchange_n((p), &(old), (next), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)
 
@@ -26,9 +26,9 @@ INLINE U32 open_session(State *s, U32 type) {
     for (U32 i = 0; i < Slots; ++i) {
         U32 old = LOAD(&s->slots[i]);
         if (old & 15) continue;
-        U32 next = ((old + 16) & 0xfff0u) | type;
+        U32 next = ((old + 32) & 0xffe0u) | type;
         if (CAS(&s->slots[i], old, next))
-            return TAG | (next & 0xfff0u) | i;
+            return TAG | (next & 0xffe0u) | i;
     }
     return 0;
 }
@@ -153,7 +153,7 @@ INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
     volatile U32 *in = tls + off + 4;
     if (kind == 5 || kind == 7) {
         if (cmd == 0 && type == Applet && !pid) {
-            U32 next = (entry & 0xfff0u) | Domain | LIVE(Root);
+            U32 next = (entry & 0xffe0u) | Domain | LIVE(Root);
             if (!CAS(slot,entry,next)) return KERNEL(114);
             value = Root;
             rc = 0;
@@ -173,6 +173,9 @@ INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
                 rc = moved ? 0 : KERNEL(105);
             } else if (in[0] == 0x6c707061 && in[1] == 0x454f7465) {
                 moved = open_session(s, Applet);
+                rc = moved ? 0 : KERNEL(105);
+            } else if (s->io && in[0]==0x656d6974 && in[1]==0x753a) { // time:u
+                moved = open_session(s,TimeService);
                 rc = moved ? 0 : KERNEL(105);
             } else if (s->io && ((in[0] == 0x2d707366 && in[1] == 0x00767273) ||
                                  (in[0] == 0x00646968 && !in[1]))) {
@@ -234,11 +237,11 @@ U32 forge_sm(U64 *regs, volatile U32 *tls, State *s, U32 svc, U64 base) {
         return 1;
     }
     if ((h & 0xffff0000u) != TAG || (svc != Send && svc != Close)) return 0;
-    U32 *slot = &s->slots[h & 15], entry = LOAD(slot);
+    U32 *slot = &s->slots[h & (Slots-1)], entry = LOAD(slot);
     U32 rc = KERNEL(114);
-    if ((entry & 15) && !((entry ^ h) & 0xfff0u)) {
+    if ((entry & 15) && !((entry ^ h) & 0xffe0u)) {
         if (svc == Close) {
-            if (CAS(slot, entry, entry & 0xfff0u)) rc = 0;
+            if (CAS(slot, entry, entry & 0xffe0u)) rc = 0;
         } else {
             rc = dispatch(s, slot, entry, tls);
         }
