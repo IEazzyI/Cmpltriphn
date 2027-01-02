@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.9"
+VERSION = "0.16.10"
 
 
 def replace_once(path, old, new):
@@ -124,28 +124,30 @@ def port_native(base):
         site_gate(&mut port, &ins, "svc", 1).unwrap();
         assert_eq!(port.forge_ipc, [None; 2]);
         let handler = port.here();
-        for arg in [0x1f, 0x21, 0x16, 0x13, 0x14, 0x17, 0x18] {
+        for arg in [0x1f, 0x21, 0x16, 0x13, 0x14, 0x17, 0x18, 0x11, 0x12, 0x45] {
             let start = site_gate(&mut port, &ins, "svc", arg).unwrap();
             assert_eq!(port.forge_ipc, [Some(handler), None]);
             assert!(start > handler);
         }
-        assert_eq!(port.gates.len(), 8); // fallback handles still reach the host
+        assert_eq!(port.gates.len(), 11); // fallback handles still reach the host
     }
 
     fn minimal_rw<'o>(opts: &'o Options) -> Rw<'o> {""")
     replace_once(sites, """pub fn site_gate(rw: &mut Rw, ins: &Ins, kind: &'static str, arg: i64) -> Res<i64> {
     let start = rw.here();""", """pub fn site_gate(rw: &mut Rw, ins: &Ins, kind: &'static str, arg: i64) -> Res<i64> {
-    let start = if rw.forge_libnx && kind == "svc" && matches!(arg, 0x1f | 0x21 | 0x16 | 0x13 | 0x14 | 0x17 | 0x18) {
+    let start = if rw.forge_libnx && kind == "svc" && matches!(arg, 0x1f | 0x21 | 0x16 | 0x13 | 0x14 | 0x17 | 0x18 | 0x11 | 0x12 | 0x45) {
         crate::forge_start::ipc_site(rw, arg as u32, ins.address + 4)?
     } else { rw.here() };""")
     replace_once(crates/"ibuilder-pipeline/src/boot.rs", "    apply_heap_check(ctx);",
                  "    apply_heap_check(ctx);\n    crate::forge_heap::ensure(ctx);")
+    replace_once(crates/"ibuilder-pipeline/src/boot.rs", "    set_game_env(ctx);",
+                 '    set_game_env(ctx);\n    ctx.env.set("NXFORGE_NRO_TITLE", ctx.title_id().as_deref().unwrap_or(""));')
     pipeline = crates/"ibuilder-pipeline/src/rewrite.rs"
     replace_once(pipeline, "    h.update(version.as_bytes());", r"""    h.update(version.as_bytes());
     if src.file_name().and_then(|s| s.to_str()) == Some("main") {
         let mut hdr = [0u8; 20];
         if fs::File::open(src)?.read_exact(&mut hdr).is_ok() && &hdr[16..] == b"NRO0" {
-            h.update(b"\0forge-libnx-v7-libnx-time-fs");
+            h.update(b"\0forge-libnx-v8-libnx-saves-events");
         }
     }""")
     split = crates/"ibuilder-shadersplit/src"
@@ -387,6 +389,7 @@ def ui(base):
                  'Self.writeCompanions(game: game, folder: folder, imageName: imageName, romfs: besideImage, linkRomfsFrom: linkRomfs,')
     project = base/"ios-app/project.yml"
     app = base/"ios-app/HyperCore"
+    shutil.copyfile(ROOT/"Build/ForgeFS.h", app/"App/ForgeFS.h")
     shutil.copyfile(ROOT/"Build/ForgeIO.m", app/"App/ForgeIO.m")
     shutil.copyfile(ROOT/"Build/forge_sm.c", app/"App/ForgeSM.h")
     shutil.copyfile(ROOT/"App/ForgeControls.m", app/"App/ForgeControls.m")

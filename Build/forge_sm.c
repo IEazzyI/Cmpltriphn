@@ -8,7 +8,7 @@ typedef unsigned char Byte;
 #define KERNEL(n) (((n) << 9) | 1u)
 #define SM(n) (((n) << 9) | 21u)
 #define TAG 0x4e580000u
-enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory, TimeService, ClockService, ZoneService };
+enum { Free, NewClient, Client, Apm, Session, Applet, Domain, MessageEvent, Fs, FsDomain, Hid, HidResource, HidMemory, TimeService, ClockService, ZoneService, EventWriter, EventReader };
 enum { Connect = 0x1f, Send = 0x21, Close = 0x16 };
 enum { Slots = 32 };
 typedef struct {
@@ -25,7 +25,7 @@ _Static_assert(sizeof(State) <= 192, "guest state exceeds reserved BSS");
 INLINE U32 open_session(State *s, U32 type) {
     for (U32 i = 0; i < Slots; ++i) {
         U32 old = LOAD(&s->slots[i]);
-        if (old & 15) continue;
+        if (old & 31) continue;
         U32 next = ((old + 32) & 0xffe0u) | type;
         if (CAS(&s->slots[i], old, next))
             return TAG | (next & 0xffe0u) | i;
@@ -132,7 +132,7 @@ INLINE U32 domain(State *s, U32 *slot, U32 entry, volatile U32 *tls,
 
 INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
     if (!tls) return KERNEL(115);
-    U32 type = entry & 15, kind = tls[0], flags = tls[1];
+    U32 type = entry & 31, kind = tls[0], flags = tls[1];
     if (type == MessageEvent) return KERNEL(114);
     if (kind == 2 && flags == 0) return 0; // HIPC close, followed by svcCloseHandle
     if (kind != 4 && kind != 5 && kind != 6 && kind != 7) return KERNEL(33);
@@ -161,7 +161,7 @@ INLINE U32 dispatch(State *s, U32 *slot, U32 entry, volatile U32 *tls) {
         if (cmd == 3) rc = 0; // QueryPointerBufferSize: no pointer buffers
     } else if (type == NewClient || type == Client) {
         if ((cmd == 0 || cmd == 4) && pid && words >= 10) {
-            U32 updated = (entry & ~15u) | (cmd == 0 ? Client : NewClient);
+            U32 updated = (entry & ~31u) | (cmd == 0 ? Client : NewClient);
             rc = CAS(slot, entry, updated) ? 0 : KERNEL(114);
         } else if (type != Client) {
             rc = SM(2);
@@ -239,7 +239,7 @@ U32 forge_sm(U64 *regs, volatile U32 *tls, State *s, U32 svc, U64 base) {
     if ((h & 0xffff0000u) != TAG || (svc != Send && svc != Close)) return 0;
     U32 *slot = &s->slots[h & (Slots-1)], entry = LOAD(slot);
     U32 rc = KERNEL(114);
-    if ((entry & 15) && !((entry ^ h) & 0xffe0u)) {
+    if ((entry & 31) && !((entry ^ h) & 0xffe0u)) {
         if (svc == Close) {
             if (CAS(slot, entry, entry & 0xffe0u)) rc = 0;
         } else {

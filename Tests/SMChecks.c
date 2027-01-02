@@ -5,6 +5,7 @@
 #include "../Build/forge_sm.c"
 #define FORGE_TEST
 #include "../Build/ForgeIO.m"
+#define fs_call(...) fs_request(__VA_ARGS__,0,0)
 
 static struct {
     char name[8];
@@ -110,6 +111,71 @@ static void check_am(U32 sm) {
     assert(call(Send,h)==KERNEL(114));
     assert(!call(Close,h) && !call(Close,event));
 }
+static U32 path_cmd(U32 volume,U32 cmd,const char *path,U32 mode,U32 *result) {
+    U32 args[4]={mode,0,0,0};
+    U64 out=0;
+    return fs_call(volume,cmd,args,cmd?4:16,0,(U64)path,strlen(path)+1,1,result,&out);
+}
+static void check_saves(void) {
+    U32 attr[18]={1},root=0,file=0,unused=0;
+    U64 out=0;
+    assert(!fs_call(1,51,attr,72,0,0,0,0,&root,&out));
+    assert(path_cmd(root,2,"/../outside",0,&unused));
+    assert(path_cmd(root,2,"/dir",0,&unused)==0);
+    assert(!path_cmd(root,0,"/dir/new",0,&unused));
+    assert(path_cmd(root,0,"/dir/new",0,&unused)==FORGE_EXISTS);
+    assert(!path_cmd(root,8,"/dir/new",7,&file));
+    U32 args[6]={1,0,0,0,5,0};
+    assert(fs_call(file,1,args,24,0,(U64)"state",4,3,&unused,&out));
+    assert(!fs_call(file,1,args,24,0,(U64)"state",5,3,&unused,&out));
+    assert(!fs_call(file,2,NULL,0,0,0,0,0,&unused,&out));
+    assert(!fs_call(root,10,NULL,0,0,0,0,0,&unused,&out));
+    forget(file);
+    assert(!fs_request(root,5,NULL,0,0,(U64)"/dir/new",9,1,&unused,&out,(U64)"/dir/slot",10));
+    forget(root);
+    attr[4]=7;
+    assert(!fs_call(1,51,attr,72,0,0,0,0,&root,&out));
+    assert(path_cmd(root,7,"/dir/slot",0,&unused)==FORGE_MISSING);
+    forget(root);
+    attr[4]=0;
+    assert(!fs_call(1,51,attr,72,0,0,0,0,&root,&out));
+    assert(!path_cmd(root,8,"/dir/slot",3,&file));
+    char buf[6]={0};
+    assert(!fs_call(file,0,args,24,0,(U64)buf,5,2,&unused,&out));
+    assert(out==5 && !strcmp(buf,"state"));
+    U32 size[2]={2,0};
+    assert(!fs_call(file,3,size,8,0,0,0,0,&unused,&out));
+    assert(!fs_call(file,4,NULL,0,0,0,0,0,&unused,&out) && out==2);
+    forget(file);
+    int d=opened[root].plusOne-1;
+    assert(!symlinkat("..",d,"escape"));
+    assert(path_cmd(root,0,"/escape/test",0,&unused));
+    assert(!unlinkat(d,"escape",0));
+    assert(!path_cmd(root,4,"/dir",0,&unused));
+    assert(path_cmd(root,7,"/dir",0,&unused)==FORGE_MISSING);
+    forget(root);
+}
+static void check_events(void) {
+    U32 reader[2],writer[2];
+    for (int i=0;i<2;i++) {
+        assert(!call(0x45,0));
+        writer[i]=x[1]; reader[i]=x[2];
+    }
+    x[1]=(U64)reader; x[2]=2; x[3]=0;
+    assert(call(0x18,0)==KERNEL(117));
+    assert(!call(0x11,writer[1]));
+    assert(!call(0x18,0) && x[1]==1);
+    assert(!call(0x17,reader[1]));
+    assert(call(0x17,reader[1])==KERNEL(125));
+    assert(!call(0x11,writer[0]));
+    assert(!call(0x12,writer[0]));
+    x[1]=(U64)reader; x[3]=1000000;
+    assert(call(0x18,0)==KERNEL(117));
+    for (int i=0;i<2;i++) {
+        assert(!call(Close,reader[i]) && !call(Close,writer[i]));
+        assert(call(0x11,writer[i])==KERNEL(114));
+    }
+}
 static void check_io(U32 sm) {
     request(4,1,0x656d6974,0x753a,0);
     assert(!send_msg(sm));
@@ -124,6 +190,9 @@ static void check_io(U32 sm) {
     assert(!send_msg(clocks[3]) && tls[8]==0x010107b2 && tls[12]==0x435455);
     for (unsigned i=0;i<5;i++) assert(!call(Close,clocks[i]));
     assert(!call(Close,clockRoot));
+    char sandbox[]="/tmp/forge-saves-XXXXXX";
+    assert(mkdtemp(sandbox) && !setenv("FORGE_TEST_ROOT",sandbox,1));
+    assert(!setenv("NXFORGE_NRO_TITLE","05F81F444944B000",1));
     char path[]="/tmp/forge-test-XXXXXX";
     int fd=mkstemp(path);
     assert(fd>=0);
@@ -148,7 +217,8 @@ static void check_io(U32 sm) {
     memset(tls,0,sizeof(tls));
     tls[0]=4; tls[1]=12; tls[4]=0x100001; tls[5]=1; tls[8]=0x49434653; tls[10]=18;
     assert(!call(Send,clone) && !tls[10] && tls[12]==2);
-    unlink(path);
+    check_saves();
+
     assert(lookup("/../data")==-1 && lookup("/data")==1 && lookup("/missing")==-1);
     U32 dir=0, filter=3; U64 total=0;
     assert(!fs_call(2,9,&filter,4,0,(U64)"/",2,1,&dir,&total));
@@ -171,7 +241,32 @@ static void check_io(U32 sm) {
     prepare_domain(child,0,0,0); tls[4]=2; tls[1]=8;
     assert(!call(Send,clone));
     assert(fs_call(child,4,args,0,0,0,0,0,&mode,&count));
+    U32 writable=0;
+    assert(!path_cmd(2,8,"/data",3,&writable));
+    U32 patch[6]={1,0,0,0,1,0}; U64 written=0;
+    assert(!fs_call(writable,1,patch,24,0,(U64)"H",1,3,&mode,&written));
+    forget(writable);
+    char original[5];
+    assert(pread(io.fd,original,5,32)==5 && !memcmp(original,"hello",5));
     assert(!call(Close,clone) && !call(Close,fs)); reset_image();
+    io.registered=1;
+    assert(!fs_call(1,18,NULL,0,0,0,0,0,&mode,&written));
+    assert(!path_cmd(2,8,"/data",1,&writable));
+    patch[4]=5;
+    assert(!fs_call(writable,0,patch,24,0,(U64)original,5,2,&mode,&written));
+    assert(written==5 && !memcmp(original,"Hello",5));
+    reset_image();
+    assert(!setenv("NXFORGE_NRO_TITLE","0000000000000001",1));
+    io.registered=1;
+    assert(!fs_call(1,18,NULL,0,0,0,0,0,&mode,&written));
+    assert(!path_cmd(2,8,"/data",1,&writable));
+    written=0;
+    assert(!fs_call(writable,0,patch,24,0,(U64)original,5,2,&mode,&written));
+    assert(written==5 && !memcmp(original,"hello",5));
+    reset_image();
+    unlink(path);
+    int cleanup=open(sandbox,O_RDONLY|O_DIRECTORY);
+    assert(cleanup>=0 && !clear_tree(cleanup,0)); close(cleanup); assert(!rmdir(sandbox));
     request(4,1,0x00646968,0,0);
     assert(!send_msg(sm));
     U32 hid=tls[3];
@@ -226,6 +321,7 @@ int main(void) {
     module.state.io=(U64)service_io;
     check_am(sm);
     check_io(sm);
+    check_events();
     request(4,4,0,0,1);
     assert(!send_msg(sm));
     request(4,1,0x6d7061,0,0);
@@ -241,5 +337,5 @@ int main(void) {
     for (unsigned i=4;i<Slots;i++) assert(connect_sm());
     x[1] = (U64)module.name;
     assert(call(Connect,0) == KERNEL(105));
-    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, HID, focus, invalid requests and exhaustion passed");
+    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, save persistence, multi-wait, HID, focus, invalid requests and exhaustion passed");
 }

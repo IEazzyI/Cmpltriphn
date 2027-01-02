@@ -34,7 +34,9 @@ static struct {
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 
+static void forget(U32 id);
 static void reset_image(void) {
+    for (U32 id=2;id<256;id++) forget(id);
     if (io.fd>=0) close(io.fd);
     free(io.nodes);
     io.fd=-1; io.nodes=NULL; io.registered=io.mounted=0;
@@ -104,53 +106,45 @@ static int copy_out(U64 addr,void *src,U32 len) {
 #endif
 }
 
-static U32 list_dir(U32 id,Node dir,U32 cmd,U32 descriptor,U64 addr,U64 len,U64 *out) {
-    if (dir.a>io.count || dir.b>io.count-dir.a) return KERNEL(115);
-    if (cmd>1 || (cmd==0 && (descriptor!=2 || addr+len<addr))) return KERNEL(33);
-    U32 i=cmd?0:io.cursors[id], mode=io.modes[id];
-    for (; i<dir.b; i++) {
-        Node f=io.nodes[dir.a+i];
-        if (!(mode&(f.file?2u:1u))) continue;
-        if (cmd) { ++*out; continue; }
-        if (len<0x310) break;
-        if (f.len>0x300 || (U64)f.name+f.len>io.poolSize || f.file>1) return KERNEL(115);
-        Byte row[0x310]={0};
-        memcpy(row,(Byte *)(io.nodes+io.count)+f.name,f.len);
-        row[0x304]=f.file;
-        if (f.file && !(mode>>31)) memcpy(row+0x308,&f.b,8);
-        if (!copy_out(addr,row,sizeof(row))) return KERNEL(115);
-        ++*out; addr+=sizeof(row); len-=sizeof(row);
-    }
-    if (!cmd) io.cursors[id]=i;
-    return 0;
-}
+#include "ForgeFS.h"
 
-static U32 fs_call(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
-                   U64 addr,U64 len,U32 descriptor,U32 *child,U64 *out) {
+static U32 fs_request(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
+                   U64 addr,U64 len,U32 descriptor,U32 *child,U64 *out,U64 addr2,U64 len2) {
     if (id==1 && cmd==1 && pid && bytes==8) { io.registered=1; return 0; }
     if (!io.registered) return KERNEL(114);
-    if (id==1 && cmd==18) {
-        if (!mount_image()) return 0x202;
-        io.mounted=1; *child=2; return 0;
-    }
-    if (id==2 && io.mounted && (cmd==7 || cmd==8 || cmd==9) && descriptor==1) {
-        char path[0x302];
-        if (!len || len>sizeof(path) || !copy_in(path,addr,len) || !memchr(path,0,len)) return KERNEL(115);
-        int index=lookup(path);
-        if (index<0) return 0x202;
-        if (cmd==7) { *out=io.nodes[index].file; return 0; }
-        if (bytes<4) return KERNEL(115);
-        if (cmd==8 && (in[0]!=1 || !io.nodes[index].file)) return KERNEL(33);
-        if (cmd==9 && (!(in[0]&3) || io.nodes[index].file)) return KERNEL(33);
-        for (U32 i=3;i<256;i++) if (!io.objects[i]) {
-            io.modes[i]=in[0]; io.cursors[i]=0;
-            io.objects[i]=index+1; *child=i; return 0;
+    if (id==1 && (cmd==18 || cmd==51)) {
+        char name[180]="sdmc";
+        U32 obj=2;
+        if (cmd==51) {
+            if (bytes!=72) return KERNEL(115);
+            obj=vacant(); if (!obj) return KERNEL(105);
+            memcpy(name,"save-",5);
+            for (U32 i=0;i<18;i++) snprintf(name+5+8*i,9,"%08x",in[i]);
+        } else {
+            if (!mount_image()) return FORGE_MISSING;
+            if (io.mounted) return KERNEL(105);
         }
-        return KERNEL(105);
+        int fd=game_root(name);
+        if (fd<0 && obj!=2) return KERNEL(115);
+        if (obj==2) io.mounted=1;
+        opened[obj].plusOne=fd+1; io.objects[obj]=FORGE_MOUNT;
+        *child=obj; return 0;
     }
-    if (id<3 || id>=256 || !io.objects[id]) return KERNEL(114);
+    if (id>=256 || id<2 || !io.objects[id]) return KERNEL(114);
+    if (io.objects[id]==FORGE_MOUNT) {
+        if (cmd==10) {
+            for (U32 i=3;i<256;i++) if (io.objects[i]==FORGE_LOCAL && (io.modes[i]&2) && fsync(opened[i].plusOne-1))
+                return KERNEL(115);
+            return 0;
+        }
+        char path[0x302],to[0x302];
+        if (descriptor!=1 || !path_text(addr,len,path)) return KERNEL(115);
+        if ((cmd==5 || cmd==6) && !path_text(addr2,len2,to)) return KERNEL(115);
+        return volume_path(id,cmd,in,bytes,path,len2?to:NULL,child,out);
+    }
+    if (io.objects[id]==FORGE_LOCAL || io.objects[id]==FORGE_DIRECTORY)
+        return local_call(id,cmd,in,bytes,addr,len,descriptor,out);
     Node file=io.nodes[io.objects[id]-1];
-    if (!file.file) return list_dir(id,file,cmd,descriptor,addr,len,out);
     if (cmd==4) { *out=file.b; return 0; }
     if (cmd!=0 || bytes!=24 || descriptor!=2) return KERNEL(33);
     U64 pos=in[2]|((U64)in[3]<<32), size=in[4]|((U64)in[5]<<32);
@@ -168,18 +162,23 @@ static U32 fs_call(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
 
 static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
     if (!t) return KERNEL(115);
-    U32 kind=t[0]&65535, flags=t[1], type=entry&15, words=flags&1023;
+    U32 kind=t[0]&65535, flags=t[1], type=entry&31, words=flags&1023;
     if (kind==2 && !flags) return 0;
     if (kind<4 || kind>7 || (flags&0x7ffffc00)) return KERNEL(115);
     U32 pid=flags>>31, start=pid?5:2, descriptor=0;
     if (pid && t[2]!=1) return KERNEL(115);
-    U64 addr=0,len=0;
-    if ((t[0]>>16)==1) {
+    U64 addr=0,len=0,addr2=0,len2=0;
+    if ((t[0]>>16)==1 || (t[0]>>16)==2) {
         U32 x=t[start]; descriptor=1;
         addr=t[start+1]|((U64)((x>>12)&15)<<32)|((U64)((x>>6)&63)<<36);
         len=x>>16; start+=2;
-    } else if ((t[0]>>16)==0x100) {
-        U32 b=t[start+2]; descriptor=2;
+        if ((t[0]>>16)==2) {
+            x=t[start];
+            addr2=t[start+1]|((U64)((x>>12)&15)<<32)|((U64)((x>>6)&63)<<36);
+            len2=x>>16; start+=2;
+        }
+    } else if ((t[0]>>16)==0x100 || (t[0]>>16)==0x10) {
+        U32 b=t[start+2]; descriptor=(t[0]>>16)==0x10?3:2;
         addr=t[start+1]|((U64)(b>>28)<<32)|((U64)((b>>2)&0x3fffff)<<36);
         len=t[start]|((U64)((b>>24)&15)<<32); start+=3;
     } else if (t[0]>>16) return KERNEL(115);
@@ -193,7 +192,7 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
             if (id>=3 && !io.objects[id]) return KERNEL(114);
             if (id==2) io.mounted=0;
             if (id==1) reset_image();
-            io.objects[id]=0; t[0]=t[1]=0; return 0;
+            forget(id); t[0]=t[1]=0; return 0;
         }
         if ((header&65535)!=1 || header>>16<16 || (header>>16)>bytes) return KERNEL(115);
         bytes=(header>>16)-16; off+=4;
@@ -204,7 +203,7 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
     if (control) {
         if (cmd==3) { value=0x400; rc=0; }
         else if (!cmd && type==Fs) {
-            if (!CAS(slot,entry,(entry&~15u)|FsDomain)) return KERNEL(114);
+            if (!CAS(slot,entry,(entry&~31u)|FsDomain)) return KERNEL(114);
             value=1; rc=0;
         } else if ((cmd==2 || cmd==4) && type==FsDomain) {
             handle=open_session(s,FsDomain); rc=handle?0:KERNEL(105);
@@ -239,7 +238,7 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
         t[13]=t[14]=t[15]=t[16]=t[17]=0;
         return 0;
     } else if (dom) {
-        rc=fs_call(id,cmd,t+off+4,bytes,pid,addr,len,descriptor,&child,&value);
+        rc=fs_request(id,cmd,t+off+4,bytes,pid,addr,len,descriptor,&child,&value,addr2,len2);
     } else if (type==Hid && cmd==0 && pid && bytes>=8) {
         handle=open_session(s,HidResource); rc=handle?0:KERNEL(105);
     } else if (type==HidResource && cmd==0) {
@@ -268,7 +267,7 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
 static U32 event_type(State *s,U32 h) {
     if ((h&0xffff0000u)!=TAG) return 0;
     U32 slot=LOAD(&s->slots[h&(Slots-1)]);
-    return ((slot^h)&0xffe0)?0:slot&15;
+    return ((slot^h)&0xffe0)?0:slot&31;
 }
 
 static void focus(U32 lost) {
@@ -281,7 +280,24 @@ static void focus(U32 lost) {
     pthread_mutex_unlock(&mutex);
 }
 
-static U32 wait_event(State *s,U32 h,long long timeout) {
+static struct { U32 reader,writer,ready; } events[Slots];
+
+static U32 create_pair(State *s,U64 *r) {
+    U32 w=open_session(s,EventWriter);
+    if (!w) return KERNEL(105);
+    U32 h=open_session(s,EventReader);
+    if (!h) {
+        __atomic_store_n(&s->slots[w&31],w&0xffe0,__ATOMIC_RELEASE);
+        return KERNEL(105);
+    }
+    events[h&31].reader=h;
+    events[h&31].writer=w;
+    events[h&31].ready=0;
+    r[1]=w; r[2]=h;
+    return 0;
+}
+
+static U32 wait_events(State *s,U32 *handles,U32 count,long long timeout,U64 *index) {
     struct timespec end;
     clock_gettime(CLOCK_REALTIME,&end);
     if (timeout>0) {
@@ -289,15 +305,20 @@ static U32 wait_event(State *s,U32 h,long long timeout) {
         end.tv_nsec+=timeout%1000000000;
         if (end.tv_nsec>=1000000000) { end.tv_nsec-=1000000000; end.tv_sec++; }
     }
-    while (event_type(s,h)==MessageEvent) {
-        if (io.pending) return 0;
+    for (;;) {
+        for (U32 i=0;i<count;i++) {
+            U32 h=handles[i], type=event_type(s,h);
+            if (type!=MessageEvent && type!=EventReader) return KERNEL(114);
+            if (type==MessageEvent?io.pending:events[h&31].ready) {
+                *index=i; return 0;
+            }
+        }
         if (!timeout) return KERNEL(117);
         int err=timeout<0 ? pthread_cond_wait(&changed,&mutex) :
                             pthread_cond_timedwait(&changed,&mutex,&end);
         if (err==ETIMEDOUT) return KERNEL(117);
         if (err) return KERNEL(118);
     }
-    return KERNEL(114);
 }
 
 // libnx FullKey, player 1. Publish the tail only after completing the sample.
@@ -337,24 +358,54 @@ static void poll_pad(void) {
 #endif
 
 static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
-    U32 h=(U32)r[0];
+    U32 h=(U32)r[0], handles[64], count=0;
+    if (svc==0x45) {
+        pthread_mutex_lock(&mutex);
+        r[0]=create_pair(s,r);
+        pthread_mutex_unlock(&mutex);
+        return 1;
+    }
     if (svc==0x18) {
-        if (r[2]!=1 || !copy_in(&h,r[1],sizeof(h))) return 0;
+        if (!r[2] || r[2]>64 || !copy_in(handles,r[1],r[2]*sizeof(U32))) return 0;
+        count=r[2];
+        U32 tagged=0;
+        for (U32 i=0;i<count;i++) if ((handles[i]&0xffff0000u)==TAG) tagged++;
+        if (!tagged) return 0;
+        if (tagged!=count) { r[0]=KERNEL(33); return 1; }
+        h=handles[0];
     }
     U32 type=event_type(s,h);
-    if (!type) return 0;
+    if (!type) {
+        if ((h&0xffff0000u)!=TAG) return 0;
+        r[0]=KERNEL(114); return 1;
+    }
     U32 rc=KERNEL(114);
     pthread_mutex_lock(&mutex);
     if (event_type(s,h)!=type) goto done;
-    if (svc==0x18 && type==MessageEvent) {
-        rc=wait_event(s,h,(long long)r[3]);
-        if (!rc) r[1]=0;
+    if (svc==0x18) {
+        rc=wait_events(s,handles,count,(long long)r[3],&r[1]);
     } else if (svc==0x17 && type==MessageEvent) {
         rc=io.pending?0:KERNEL(125);
-    } else if (svc==Close && type==MessageEvent) {
-        U32 *slot=&s->slots[h&(Slots-1)], old=LOAD(slot);
-        if (CAS(slot,old,old&0xffe0)) rc=0;
+    } else if (svc==Close && (type==MessageEvent || type==EventReader || type==EventWriter)) {
+        U32 *slot=&s->slots[h&31], old=LOAD(slot);
+        if (CAS(slot,old,old&0xffe0)) {
+            rc=0;
+            if (type==EventReader) events[h&31].reader=0;
+            if (type==EventWriter) for (U32 i=0;i<Slots;i++)
+                if (events[i].writer==h) events[i].writer=0;
+        }
         pthread_cond_broadcast(&changed);
+    } else if ((svc==0x11 || svc==0x12) && type==EventWriter) {
+        for (U32 i=0;i<Slots;i++) if (events[i].writer==h && events[i].reader) {
+            events[i].ready=svc==0x11; rc=0;
+            if (events[i].ready) pthread_cond_broadcast(&changed);
+            break;
+        }
+    } else if ((svc==0x12 || svc==0x17) && type==EventReader) {
+        rc=(svc==0x17 && !events[h&31].ready)?KERNEL(125):0;
+        events[h&31].ready=0;
+    } else if (type==EventReader || type==EventWriter) {
+        rc=KERNEL(114);
     } else if (svc==Send && type==Domain && t && (t[0]==4 || t[0]==6) &&
                t[1]>=12 && t[1]<=62 && t[4]==0x100001 && t[5]==Common &&
                t[8]==0x49434653 && (t[10]==1 || t[10]==9)) {
