@@ -62,12 +62,21 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
     let init = ret + 4;
     let main = init + 12;
     let slot = ((storage & 4095) / 8) as u32;
-    // No SDK runtime is linked. Its phase callbacks return to the host.
-    // The one state carried from nnosInitialize to nnMain is the thread ID.
+    // libnx's envSetup(ctx, main_thread, saved_lr) treats NULL x0 as an NSO
+    // launch, skipping the Homebrew ABI and claiming every SVC is available.
+    // Give a real, writable HBABI config in guest BSS: MainThreadHandle and
+    // the zero-initialized EndOfList. Do not write into sealed code pages.
+    // ConfigEntry = { u32 Key, u32 Flags, u64 Value[2] } (24 bytes).
+    let config = ((storage - 128) - 48) & !7;
+    if config < 128 { return Err(Fail::new("libnx: insufficient guest BSS for HBABI")); }
     const RET: u32 = 0xd65f_03c0;
     for ins in [RET, asm::adrp(9,init,storage)?, asm::strx(0,9,slot), RET,
-                asm::adrp(9,main,storage)?, asm::ldrx(1,9,slot), asm::movx(0,31),
-                asm::b(main+12,0)?] {
+                asm::adrp(9,main,storage)?, asm::ldrx(1,9,slot),
+                asm::adrp(0,main+8,config)?,
+                asm::addi(0,0,(config & 4095) as u32,0),
+                0xd280_002a, // movz x10, #1 (EntryType_MainThreadHandle)
+                asm::strx(10,0,0), asm::strx(1,0,8),
+                asm::b(main+28,0)?] {
         area.extend_from_slice(&ins.to_le_bytes());
     }
     while area.len() % 8 != 0 { area.push(0); }
@@ -102,7 +111,7 @@ fn emit(b: &mut [u8], area: &mut Vec<u8>, start: i64, storage: i64) -> Res<()> {
 pub fn link(rw: &mut Rw<'_>) -> Res<()> {
     let slot = (rw.data_end-8) & !7;
     emit(&mut rw.img.b, &mut rw.patch_front, rw.patch_off, slot)?;
-    rw.say("NXForgeGG: libnx CRT startup with SM/CMIF sessions and guest-owned relocation");
+    rw.say("NXForgeGG: libnx CRT startup with writable HBABI config, SM/CMIF sessions and guest-owned relocation");
     Ok(())
 }
 
@@ -144,7 +153,7 @@ mod tests {
                 let k = names + word(&area,a) as usize;
                 assert_eq!(&area[k..k+name.len()], name.as_bytes());
                 if *name == "nnMain" {
-                    let branch = address(a+8) as usize + 12;
+                    let branch = address(a+8) as usize + 28;
                     let delta = ((word(&area,branch)<<6) as i32 >> 4) as i64;
                     assert_eq!(off+branch as i64+delta,0);
                 }
@@ -158,7 +167,7 @@ mod tests {
 // reach either area on a large NRO, but they share one session table.
 const SM: &[u8] = include_bytes!("forge_sm.bin");
 const FRAME: i64 = 176;
-pub const EXTRA_BSS: i64 = 144;
+pub const EXTRA_BSS: i64 = 208;
 fn restore(rw: &mut Rw<'_>) {
     rw.emit(asm::ldrx(9, 31, 20));
     rw.emit(0xd51b_4209); // msr nzcv, x9
