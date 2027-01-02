@@ -47,6 +47,13 @@ pub fn ensure(ctx: &Ctx) {
     let path = Path::new(ctx.cfg.get_or("profile", ""));
     let Ok(text) = read_text(path) else { return; };
     let largest = ctx.mem.address_space().map(|a| a.largest as i128).unwrap_or(0);
+    let reserve = table_int(&text, "mem_reserve", 0);
+    let alias = table_int(&text, "mem_alias", 0);
+    let pool = table_int(&text, "app_pool", crate::profile::APP_POOL_DEFAULT);
+    let stack = table_int(&text, "mem_stack", 0x1000_0000);
+    ctx.log(&format!(
+        "libnx: heap diagnostics reserve={reserve:#x} alias={alias:#x} pool={pool:#x} stack={stack:#x} largest_va={largest:#x}"
+    ));
     if let Some((out,need)) = resized(&text,largest) {
         match write_atomic(path, out.as_bytes()) {
             Ok(_) => ctx.log(&format!("libnx: restored heap capacity before boot, mem_reserve={need:#x}")),
