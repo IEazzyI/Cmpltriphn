@@ -35,6 +35,71 @@ static U32 send_msg(U32 h) {
     assert(tls[4] == 0x4f434653);
     return tls[6];
 }
+static void prepare_domain(U32 id, U32 cmd, U32 bytes, U32 arg) {
+    memset(tls,0,sizeof(tls));
+    U32 i = id == Root ? 8 : 4;
+    tls[0] = 4;
+    tls[1] = 12 + (bytes+3)/4;
+    if (id == Root) {
+        tls[1] |= 0x80000000;
+        tls[2] = 3;
+        tls[5] = 0xffff8001;
+    }
+    tls[i] = 1 | ((16+bytes)<<16);
+    tls[i+1] = id;
+    tls[i+4] = 0x49434653;
+    tls[i+6] = cmd;
+    tls[i+8] = arg;
+}
+static U32 am(U32 h,U32 id,U32 cmd,U32 bytes,U32 arg) {
+    prepare_domain(id,cmd,bytes,arg);
+    assert(!call(Send,h) && tls[8]==0x4f434653 && !tls[10]);
+    return tls[12];
+}
+static void check_am(U32 sm) {
+    request(4,1,0x6c707061,0x454f7465,0);
+    assert(!send_msg(sm) && tls[2]==32);
+    U32 h = tls[3];
+    request(5,0,0,0,0);
+    assert(!send_msg(h) && tls[8]==1);
+    prepare_domain(1,0,8,0);
+    tls[5] = 0;
+    assert(call(Send,h)==KERNEL(115));
+    U32 proxy = am(h,1,0,8,0);
+    assert(proxy && tls[4]==1);
+    U32 funcs = am(h,proxy,20,0,0);
+    assert(am(h,proxy,11,0,0));
+    U32 common = am(h,proxy,0,0,0);
+    U32 self = am(h,proxy,1,0,0);
+    U32 window = am(h,proxy,2,0,0);
+    assert(am(h,window,1,0,0)==1 && !tls[13]);
+    assert(am(h,proxy,3,0,0) && am(h,proxy,4,0,0) && am(h,proxy,1000,0,0));
+    am(h,common,0,0,0);
+    U32 event = tls[3];
+    assert(event && tls[2]==2 && call(Send,event)==KERNEL(114));
+    assert(am(h,common,9,0,0)==1);
+    am(h,window,10,0,0);
+    am(h,self,13,3,0x10001);
+    am(h,self,16,1,1);
+    assert(am(h,funcs,40,0,0)==1);
+    assert(!am(h,common,5,0,0) && !am(h,common,6,0,0));
+    am(h,self,11,1,1);
+    am(h,self,12,1,1);
+    prepare_domain(common,1,0,0);
+    assert(!call(Send,h) && tls[10]==0x680);
+    prepare_domain(common,999,0,0);
+    assert(!call(Send,h) && tls[10]==KERNEL(33));
+    prepare_domain(self,13,3,0);
+    tls[1]=8;
+    assert(call(Send,h)==KERNEL(115));
+    prepare_domain(common,0,0,0);
+    tls[4]=2;
+    tls[1]=8;
+    assert(!call(Send,h));
+    prepare_domain(common,9,0,0);
+    assert(call(Send,h)==KERNEL(114));
+    assert(!call(Close,h) && !call(Close,event));
+}
 int main(void) {
     x[1] = 0;
     assert(call(Connect,0) == KERNEL(102) && x[1] == 0);
@@ -68,6 +133,7 @@ int main(void) {
     request(4,0,0,0,1);
     tls[8] = 0;
     assert(call(Send,sm) == KERNEL(115));
+    check_am(sm);
     request(4,4,0,0,1);
     assert(!send_msg(sm));
     request(4,1,0x6d7061,0,0);
@@ -83,5 +149,5 @@ int main(void) {
     for (unsigned i=4;i<Slots;i++) assert(connect_sm());
     x[1] = (U64)module.name;
     assert(call(Connect,0) == KERNEL(105));
-    puts("libnx SM: port, CMIF, session isolation, APM, invalid requests and exhaustion passed");
+    puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, invalid requests and exhaustion passed");
 }
