@@ -75,7 +75,10 @@ int main(void) {
     assert(!call(Close,sm));
     U32 replacement = connect_sm();
     assert(replacement != sm && call(Send,sm) == KERNEL(114));
+    x[0] = 0;
+    assert(forge_sm(x,tls,&module.state,Send,(U64)&module) && x[0] == KERNEL(114));
     x[0] = 23;
+    assert(!forge_sm(x,tls,&module.state,Send,(U64)&module) && x[0] == 23);
     assert(!forge_sm(x,tls,&module.state,Close,(U64)&module) && x[0] == 23);
     for (unsigned i=4;i<Slots;i++) assert(connect_sm());
     x[1] = (U64)module.name;
