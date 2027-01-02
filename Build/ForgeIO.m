@@ -111,62 +111,62 @@ static int copy_out(U64 addr,void *src,U32 len) {
 static U32 fs_request(U32 id,U32 cmd,volatile U32 *in,U32 bytes,U32 pid,
                    U64 addr,U64 len,U32 descriptor,U32 *child,U64 *out,U64 addr2,U64 len2) {
     if (id==1 && cmd==1 && pid && bytes==8) { io.registered=1; return 0; }
-    if (!io.registered) return KERNEL(114);
+    if (!io.registered) return FORGE_KERNEL(114);
     if (id==1 && (cmd==18 || cmd==51)) {
         char name[180]="sdmc";
         U32 obj=2;
         if (cmd==51) {
-            if (bytes!=72) return KERNEL(115);
-            obj=vacant(); if (!obj) return KERNEL(105);
+            if (bytes!=72) return FORGE_KERNEL(115);
+            obj=vacant(); if (!obj) return FORGE_KERNEL(105);
             memcpy(name,"save-",5);
             for (U32 i=0;i<18;i++) snprintf(name+5+8*i,9,"%08x",in[i]);
         } else {
             if (!mount_image()) return FORGE_MISSING;
-            if (io.mounted) return KERNEL(105);
+            if (io.mounted) return FORGE_KERNEL(105);
         }
         int fd=game_root(name);
-        if (fd<0 && obj!=2) return KERNEL(115);
+        if (fd<0 && obj!=2) return FORGE_KERNEL(115);
         if (obj==2) io.mounted=1;
         opened[obj].plusOne=fd+1; io.objects[obj]=FORGE_MOUNT;
         *child=obj; return 0;
     }
-    if (id>=256 || id<2 || !io.objects[id]) return KERNEL(114);
+    if (id>=256 || id<2 || !io.objects[id]) return FORGE_KERNEL(114);
     if (io.objects[id]==FORGE_MOUNT) {
         if (cmd==10) {
             for (U32 i=3;i<256;i++) if (io.objects[i]==FORGE_LOCAL && (io.modes[i]&2) && fsync(opened[i].plusOne-1))
-                return KERNEL(115);
+                return FORGE_KERNEL(115);
             return 0;
         }
         char path[0x302],to[0x302];
-        if (descriptor!=1 || !path_text(addr,len,path)) return KERNEL(115);
-        if ((cmd==5 || cmd==6) && !path_text(addr2,len2,to)) return KERNEL(115);
+        if (descriptor!=1 || !path_text(addr,len,path)) return FORGE_KERNEL(115);
+        if ((cmd==5 || cmd==6) && !path_text(addr2,len2,to)) return FORGE_KERNEL(115);
         return volume_path(id,cmd,in,bytes,path,len2?to:NULL,child,out);
     }
     if (io.objects[id]==FORGE_LOCAL || io.objects[id]==FORGE_DIRECTORY)
         return local_call(id,cmd,in,bytes,addr,len,descriptor,out);
     Node file=io.nodes[io.objects[id]-1];
     if (cmd==4) { *out=file.b; return 0; }
-    if (cmd!=0 || bytes!=24 || descriptor!=2) return KERNEL(33);
+    if (cmd!=0 || bytes!=24 || descriptor!=2) return FORGE_KERNEL(33);
     U64 pos=in[2]|((U64)in[3]<<32), size=in[4]|((U64)in[5]<<32);
-    if (pos>file.b || size>len || addr+size<addr || (size && !addr)) return KERNEL(115);
+    if (pos>file.b || size>len || addr+size<addr || (size && !addr)) return FORGE_KERNEL(115);
     if (size>file.b-pos) size=file.b-pos;
     while (*out<size) {
         size_t chunk=size-*out>1048576 ? 1048576 : size-*out;
         ssize_t n=pread(io.fd,(void *)(addr+*out),chunk,file.a+pos+*out);
         if (n<0 && errno==EINTR) continue;
-        if (n<=0) return KERNEL(115);
+        if (n<=0) return FORGE_KERNEL(115);
         *out+=n;
     }
     return 0;
 }
 
 static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
-    if (!t) return KERNEL(115);
+    if (!t) return FORGE_KERNEL(115);
     U32 kind=t[0]&65535, flags=t[1], type=entry&31, words=flags&1023;
     if (kind==2 && !flags) return 0;
-    if (kind<4 || kind>7 || (flags&0x7ffffc00)) return KERNEL(115);
+    if (kind<4 || kind>7 || (flags&0x7ffffc00)) return FORGE_KERNEL(115);
     U32 pid=flags>>31, start=pid?5:2, descriptor=0;
-    if (pid && t[2]!=1) return KERNEL(115);
+    if (pid && t[2]!=1) return FORGE_KERNEL(115);
     U64 addr=0,len=0,addr2=0,len2=0;
     if ((t[0]>>16)==1 || (t[0]>>16)==2) {
         U32 x=t[start]; descriptor=1;
@@ -181,41 +181,41 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
         U32 b=t[start+2]; descriptor=(t[0]>>16)==0x10?3:2;
         addr=t[start+1]|((U64)(b>>28)<<32)|((U64)((b>>2)&0x3fffff)<<36);
         len=t[start]|((U64)((b>>24)&15)<<32); start+=3;
-    } else if (t[0]>>16) return KERNEL(115);
-    if (words<8 || words>64-start) return KERNEL(115);
+    } else if (t[0]>>16) return FORGE_KERNEL(115);
+    if (words<8 || words>64-start) return FORGE_KERNEL(115);
     U32 off=(start+3)&~3u, control=kind==5 || kind==7;
     U32 dom=type==FsDomain && !control, id=0, bytes=(words-8)*4;
     if (dom) {
         U32 header=t[off]; id=t[off+1];
-        if (!id || id>=256) return KERNEL(114);
+        if (!id || id>=256) return FORGE_KERNEL(114);
         if (header==2 && words==8) {
-            if (id>=3 && !io.objects[id]) return KERNEL(114);
+            if (id>=3 && !io.objects[id]) return FORGE_KERNEL(114);
             if (id==2) io.mounted=0;
             if (id==1) reset_image();
             forget(id); t[0]=t[1]=0; return 0;
         }
-        if ((header&65535)!=1 || header>>16<16 || (header>>16)>bytes) return KERNEL(115);
+        if ((header&65535)!=1 || header>>16<16 || (header>>16)>bytes) return FORGE_KERNEL(115);
         bytes=(header>>16)-16; off+=4;
     }
-    if (t[off]!=0x49434653) return KERNEL(115);
-    U32 cmd=t[off+2], rc=KERNEL(33), child=0, handle=0, copy=0;
+    if (t[off]!=0x49434653) return FORGE_KERNEL(115);
+    U32 cmd=t[off+2], rc=FORGE_KERNEL(33), child=0, handle=0, copy=0;
     U64 value=0;
     if (control) {
         if (cmd==3) { value=0x400; rc=0; }
         else if (!cmd && type==Fs) {
-            if (!CAS(slot,entry,(entry&~31u)|FsDomain)) return KERNEL(114);
+            if (!CAS(slot,entry,(entry&~31u)|FsDomain)) return FORGE_KERNEL(114);
             value=1; rc=0;
         } else if ((cmd==2 || cmd==4) && type==FsDomain) {
-            handle=open_session(s,FsDomain); rc=handle?0:KERNEL(105);
+            handle=open_session(s,FsDomain); rc=handle?0:FORGE_KERNEL(105);
         }
     } else if (type==TimeService && cmd<=4) {
         handle=open_session(s,cmd==3?ZoneService:ClockService);
         if (handle && cmd==2) __atomic_fetch_or(&s->slots[handle&(Slots-1)],1u<<16,__ATOMIC_RELEASE);
-        rc=handle?0:KERNEL(105);
+        rc=handle?0:FORGE_KERNEL(105);
     } else if (type==ClockService && cmd==0) {
         struct timespec now;
         int steady=(entry>>16)&1;
-        if (clock_gettime(steady?CLOCK_MONOTONIC:CLOCK_REALTIME,&now)) return KERNEL(115);
+        if (clock_gettime(steady?CLOCK_MONOTONIC:CLOCK_REALTIME,&now)) return FORGE_KERNEL(115);
         U64 seconds=now.tv_sec;
         reply(t,0,0,(U32)seconds);
         t[9]=seconds>>32;
@@ -229,7 +229,7 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
         time_t seconds=t[off+4]|((U64)t[off+5]<<32);
         struct tm stamp;
         if (!gmtime_r(&seconds,&stamp) || stamp.tm_year<-1900 || stamp.tm_year>63635)
-            return KERNEL(115);
+            return FORGE_KERNEL(115);
         reply(t,0,0,(U32)(stamp.tm_year+1900)|((U32)(stamp.tm_mon+1)<<16)|((U32)stamp.tm_mday<<24));
         t[1]=16;
         t[9]=stamp.tm_hour|(stamp.tm_min<<8)|(stamp.tm_sec<<16);
@@ -240,15 +240,15 @@ static U32 io_send(State *s,U32 *slot,U32 entry,volatile U32 *t) {
     } else if (dom) {
         rc=fs_request(id,cmd,t+off+4,bytes,pid,addr,len,descriptor,&child,&value,addr2,len2);
     } else if (type==Hid && cmd==0 && pid && bytes>=8) {
-        handle=open_session(s,HidResource); rc=handle?0:KERNEL(105);
+        handle=open_session(s,HidResource); rc=handle?0:FORGE_KERNEL(105);
     } else if (type==HidResource && cmd==0) {
-        handle=open_session(s,HidMemory); copy=1; rc=handle?0:KERNEL(105);
+        handle=open_session(s,HidMemory); copy=1; rc=handle?0:FORGE_KERNEL(105);
     } else if (type==Hid && pid) {
         if (cmd==100 && bytes>=16) { io.styles=t[off+4]; rc=0; }
         if (cmd==101) { value=io.styles; rc=0; }
         if (cmd==102 && descriptor==1 && len && len<=40 && !(len%4)) {
             U32 ids[10];
-            if (!copy_in(ids,addr,len)) return KERNEL(115);
+            if (!copy_in(ids,addr,len)) return FORGE_KERNEL(115);
             for (U32 i=0;i<len/4;i++) if (!ids[i]) rc=0;
         }
         if (cmd==103 || cmd==109 || cmd==104) { io.active=cmd!=104; rc=0; }
@@ -284,11 +284,11 @@ static struct { U32 reader,writer,ready; } events[Slots];
 
 static U32 create_pair(State *s,U64 *r) {
     U32 w=open_session(s,EventWriter);
-    if (!w) return KERNEL(105);
+    if (!w) return FORGE_KERNEL(105);
     U32 h=open_session(s,EventReader);
     if (!h) {
         __atomic_store_n(&s->slots[w&31],w&0xffe0,__ATOMIC_RELEASE);
-        return KERNEL(105);
+        return FORGE_KERNEL(105);
     }
     events[h&31].reader=h;
     events[h&31].writer=w;
@@ -308,16 +308,16 @@ static U32 wait_events(State *s,U32 *handles,U32 count,long long timeout,U64 *in
     for (;;) {
         for (U32 i=0;i<count;i++) {
             U32 h=handles[i], type=event_type(s,h);
-            if (type!=MessageEvent && type!=EventReader) return KERNEL(114);
+            if (type!=MessageEvent && type!=EventReader) return FORGE_KERNEL(114);
             if (type==MessageEvent?io.pending:events[h&31].ready) {
                 *index=i; return 0;
             }
         }
-        if (!timeout) return KERNEL(117);
+        if (!timeout) return FORGE_KERNEL(117);
         int err=timeout<0 ? pthread_cond_wait(&changed,&mutex) :
                             pthread_cond_timedwait(&changed,&mutex,&end);
-        if (err==ETIMEDOUT) return KERNEL(117);
-        if (err) return KERNEL(118);
+        if (err==ETIMEDOUT) return FORGE_KERNEL(117);
+        if (err) return FORGE_KERNEL(118);
     }
 }
 
@@ -371,21 +371,21 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         U32 tagged=0;
         for (U32 i=0;i<count;i++) if ((handles[i]&0xffff0000u)==TAG) tagged++;
         if (!tagged) return 0;
-        if (tagged!=count) { r[0]=KERNEL(33); return 1; }
+        if (tagged!=count) { r[0]=FORGE_KERNEL(33); return 1; }
         h=handles[0];
     }
     U32 type=event_type(s,h);
     if (!type) {
         if ((h&0xffff0000u)!=TAG) return 0;
-        r[0]=KERNEL(114); return 1;
+        r[0]=FORGE_KERNEL(114); return 1;
     }
-    U32 rc=KERNEL(114);
+    U32 rc=FORGE_KERNEL(114);
     pthread_mutex_lock(&mutex);
     if (event_type(s,h)!=type) goto done;
     if (svc==0x18) {
         rc=wait_events(s,handles,count,(long long)r[3],&r[1]);
     } else if (svc==0x17 && type==MessageEvent) {
-        rc=io.pending?0:KERNEL(125);
+        rc=io.pending?0:FORGE_KERNEL(125);
     } else if (svc==Close && (type==MessageEvent || type==EventReader || type==EventWriter)) {
         U32 *slot=&s->slots[h&31], old=LOAD(slot);
         if (CAS(slot,old,old&0xffe0)) {
@@ -402,10 +402,10 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
             break;
         }
     } else if ((svc==0x12 || svc==0x17) && type==EventReader) {
-        rc=(svc==0x17 && !events[h&31].ready)?KERNEL(125):0;
+        rc=(svc==0x17 && !events[h&31].ready)?FORGE_KERNEL(125):0;
         events[h&31].ready=0;
     } else if (type==EventReader || type==EventWriter) {
-        rc=KERNEL(114);
+        rc=FORGE_KERNEL(114);
     } else if (svc==Send && type==Domain && t && (t[0]==4 || t[0]==6) &&
                t[1]>=12 && t[1]<=62 && t[4]==0x100001 && t[5]==Common &&
                t[8]==0x49434653 && (t[10]==1 || t[10]==9)) {
@@ -420,14 +420,14 @@ static U32 service_io(State *s,U64 *r,volatile U32 *t,U32 svc) {
         rc=io_send(s,slot,LOAD(slot),t);
 #if defined(__APPLE__) && !defined(FORGE_TEST)
     } else if (type==HidMemory && (svc==0x13 || svc==0x14)) {
-        if (r[2]!=0x40000 || r[1]<0x4000 || r[1]+0x44000<r[1] || (r[1]&0xfff)) { rc=KERNEL(115); goto done; }
+        if (r[2]!=0x40000 || r[1]<0x4000 || r[1]+0x44000<r[1] || (r[1]&0xfff)) { rc=FORGE_KERNEL(115); goto done; }
         vm_address_t address=r[1]&~0x3fffull;
         vm_size_t extent=address==r[1]?0x40000:0x44000;
         if (svc==0x13 && !io.hid && r[3]==1) {
             // Fixed, without OVERWRITE: never replace an existing mapping.
             if (vm_allocate(mach_task_self(),&address,extent,VM_FLAGS_FIXED)==0) {
                 io.hid=r[1]; io.sample=0; rc=0;
-            } else rc=KERNEL(106);
+            } else rc=FORGE_KERNEL(106);
         } else if (svc==0x14 && io.hid==r[1]) {
             if (!vm_deallocate(mach_task_self(),address,extent)) {
                 io.hid=0; rc=0;

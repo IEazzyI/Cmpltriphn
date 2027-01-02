@@ -72,7 +72,7 @@ static void check_am(U32 sm) {
     assert(!send_msg(h) && tls[8]==1);
     prepare_domain(1,0,8,0);
     tls[5] = 0;
-    assert(call(Send,h)==KERNEL(115));
+    assert(call(Send,h)==FORGE_KERNEL(115));
     U32 proxy = am(h,1,0,8,0);
     assert(proxy && tls[4]==1);
     U32 funcs = am(h,proxy,20,0,0);
@@ -84,9 +84,9 @@ static void check_am(U32 sm) {
     assert(am(h,proxy,3,0,0) && am(h,proxy,4,0,0) && am(h,proxy,1000,0,0));
     am(h,common,0,0,0);
     U32 event = tls[3];
-    assert(event && tls[2]==2 && call(Send,event)==KERNEL(114));
+    assert(event && tls[2]==2 && call(Send,event)==FORGE_KERNEL(114));
     x[1]=(U64)&event; x[2]=1; x[3]=0;
-    assert(call(0x18,0)==KERNEL(117));
+    assert(call(0x18,0)==FORGE_KERNEL(117));
     focus(1);
     assert(!call(0x18,0));
     assert(am(h,common,1,0,0)==15 && !am(h,common,9,0,0));
@@ -103,16 +103,16 @@ static void check_am(U32 sm) {
     prepare_domain(common,1,0,0);
     assert(!call(Send,h) && tls[10]==0x680);
     prepare_domain(common,999,0,0);
-    assert(!call(Send,h) && tls[10]==KERNEL(33));
+    assert(!call(Send,h) && tls[10]==FORGE_KERNEL(33));
     prepare_domain(self,13,3,0);
     tls[1]=8;
-    assert(call(Send,h)==KERNEL(115));
+    assert(call(Send,h)==FORGE_KERNEL(115));
     prepare_domain(common,0,0,0);
     tls[4]=2;
     tls[1]=8;
     assert(!call(Send,h));
     prepare_domain(common,9,0,0);
-    assert(call(Send,h)==KERNEL(114));
+    assert(call(Send,h)==FORGE_KERNEL(114));
     assert(!call(Close,h) && !call(Close,event));
 }
 static U32 path_cmd(U32 volume,U32 cmd,const char *path,U32 mode,U32 *result) {
@@ -166,18 +166,18 @@ static void check_events(void) {
         writer[i]=x[1]; reader[i]=x[2];
     }
     x[1]=(U64)reader; x[2]=2; x[3]=0;
-    assert(call(0x18,0)==KERNEL(117));
+    assert(call(0x18,0)==FORGE_KERNEL(117));
     assert(!call(0x11,writer[1]));
     assert(!call(0x18,0) && x[1]==1);
     assert(!call(0x17,reader[1]));
-    assert(call(0x17,reader[1])==KERNEL(125));
+    assert(call(0x17,reader[1])==FORGE_KERNEL(125));
     assert(!call(0x11,writer[0]));
     assert(!call(0x12,writer[0]));
     x[1]=(U64)reader; x[3]=1000000;
-    assert(call(0x18,0)==KERNEL(117));
+    assert(call(0x18,0)==FORGE_KERNEL(117));
     for (int i=0;i<2;i++) {
         assert(!call(Close,reader[i]) && !call(Close,writer[i]));
-        assert(call(0x11,writer[i])==KERNEL(114));
+        assert(call(0x11,writer[i])==FORGE_KERNEL(114));
     }
 }
 static void check_io(U32 sm) {
@@ -291,10 +291,10 @@ static void check_io(U32 sm) {
 }
 int main(void) {
     x[1] = 0;
-    assert(call(Connect,0) == KERNEL(102) && x[1] == 0);
+    assert(call(Connect,0) == FORGE_KERNEL(102) && x[1] == 0);
     module.name[0] = 'x';
     x[1] = (U64)module.name;
-    assert(call(Connect,0) == KERNEL(121));
+    assert(call(Connect,0) == FORGE_KERNEL(121));
     module.name[0] = 's';
     U32 sm = connect_sm(), other = connect_sm();
     assert(sm && sm != other);
@@ -318,10 +318,10 @@ int main(void) {
     assert(!send_msg(session) && tls[8] == 42);
     request(4,1,0,0,0);
     tls[1] = 1023;
-    assert(call(Send,sm) == KERNEL(115));
+    assert(call(Send,sm) == FORGE_KERNEL(115));
     request(4,0,0,0,1);
     tls[8] = 0;
-    assert(call(Send,sm) == KERNEL(115));
+    assert(call(Send,sm) == FORGE_KERNEL(115));
     module.state.io=(U64)service_io;
     check_am(sm);
     check_io(sm);
@@ -332,14 +332,14 @@ int main(void) {
     assert(send_msg(sm) != 0);
     assert(!call(Close,sm));
     U32 replacement = connect_sm();
-    assert(replacement != sm && call(Send,sm) == KERNEL(114));
+    assert(replacement != sm && call(Send,sm) == FORGE_KERNEL(114));
     x[0] = 0;
-    assert(forge_sm(x,tls,&module.state,Send,(U64)&module) && x[0] == KERNEL(114));
+    assert(forge_sm(x,tls,&module.state,Send,(U64)&module) && x[0] == FORGE_KERNEL(114));
     x[0] = 23;
     assert(!forge_sm(x,tls,&module.state,Send,(U64)&module) && x[0] == 23);
     assert(!forge_sm(x,tls,&module.state,Close,(U64)&module) && x[0] == 23);
     for (unsigned i=4;i<Slots;i++) assert(connect_sm());
     x[1] = (U64)module.name;
-    assert(call(Connect,0) == KERNEL(105));
+    assert(call(Connect,0) == FORGE_KERNEL(105));
     puts("libnx SM: port, CMIF, session isolation, appletOE startup, APM, time:u, FS, save persistence, multi-wait, HID, focus, invalid requests and exhaustion passed");
 }
