@@ -156,6 +156,15 @@ mod tests {
                     let branch = address(a+8) as usize + 28;
                     let delta = ((word(&area,branch)<<6) as i32 >> 4) as i64;
                     assert_eq!(off+branch as i64+delta,0);
+                    // nnMain passes a real HBABI pointer (not x0=NULL),
+                    // initializes MainThreadHandle and enters the NRO CRT.
+                    let start = branch - 28;
+                    assert_eq!(word(&area,start+16),0xd280_002a);
+                    assert_eq!(word(&area,start+20),asm::strx(10,0,0));
+                    assert_eq!(word(&area,start+24),asm::strx(1,0,8));
+                    let slot = (0x4228i64 & !7) - 128 - 48;
+                    assert_eq!(word(&area,start+8),asm::adrp(0, off+start as i64+8,slot).unwrap());
+                    assert_eq!(word(&area,start+12),asm::addi(0,0,(slot & 4095) as u32,0));
                 }
             }
         }
