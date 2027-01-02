@@ -12,13 +12,13 @@ from verify import ID, VERSION, verify
 
 
 class Verification(unittest.TestCase):
-    def fixture(self, families=(1, 2), **extra):
+    def fixture(self, families=(1, 2), modes=("audio", "processing"), **extra):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name)/"Test.ipa"
         items = {
             "Info.plist": plistlib.dumps(dict(
-                UIDeviceFamily=list(families), CFBundleDisplayName="NXForgeGG", CFBundleIdentifier=ID, CFBundleExecutable="HyperCore",
+                UIBackgroundModes=list(modes), UIDeviceFamily=list(families), CFBundleDisplayName="NXForgeGG", CFBundleIdentifier=ID, CFBundleExecutable="HyperCore",
                 CFBundleShortVersionString=VERSION, CFBundleURLTypes=[dict(CFBundleURLSchemes=["nxforge"])],
                 BGTaskSchedulerPermittedIdentifiers=[ID+".build.*"])),
             "HyperBuild.plist": plistlib.dumps(dict(
@@ -61,6 +61,11 @@ class Verification(unittest.TestCase):
 
     def test_valid_structure(self):
         verify(self.fixture())
+
+    def test_pip_and_background_processing(self):
+        for modes in [(), ("audio",), ("processing",)]:
+            with self.subTest(modes=modes), self.assertRaisesRegex(ValueError, "PiP"):
+                verify(self.fixture(modes=modes))
 
     def test_no_personal_files(self):
         for name in ("prod.keys", "user.P12", "game.Nsp", "ExportedGame/manifest.tsv", "../payload"):

@@ -43,6 +43,10 @@ struct ForgePiPControls: View {
     @ObservedObject var chain: ChainRunner
     var compact = false
     @ObservedObject private var monitor = ForgePiP.shared
+    @State private var source = UUID()
+    @AppStorage("forge.pip.auto") private var automatic = true
+    private var mine: Bool { monitor.owner == source }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !compact && BuildClock.shaderCounter(chain.stageText) != nil {
@@ -52,103 +56,190 @@ struct ForgePiPControls: View {
                 }
             }
             if AVPictureInPictureController.isPictureInPictureSupported() {
-                HStack {
-                    if monitor.open {
-                        ForgePreview(monitor: monitor).frame(width: 96, height: 54)
+                HStack(spacing: 12) {
+                    if mine {
+                        ForgePreview(monitor: monitor, source: source)
+                            .frame(width: 112, height: 63)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
-                    Button {
-                        if monitor.open { monitor.close() } else { monitor.begin(chain) }
-                    } label: {
-                        Label(monitor.open ? "Закрыть окно" : "Картинка в картинке",
-                              systemImage: monitor.open ? "pip.exit" : "pip.enter")
-                    }.buttonStyle(.bordered)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Button {
+                            if monitor.active { monitor.stop() }
+                            else { monitor.begin(chain, source: source, manual: true, auto: compact && automatic) }
+                        } label: {
+                            Label(monitor.active ? "Закрыть PiP" : "Открыть PiP",
+                                  systemImage: monitor.active ? "pip.exit" : "pip.enter")
+                        }.buttonStyle(.bordered)
+                        if mine { Text(monitor.status).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                if compact {
+                    Toggle("PiP при сворачивании", isOn: $automatic).font(.footnote)
+                        .onChange(of: automatic) { _, on in
+                            if on { prepare() } else { monitor.disableAuto(source) }
+                        }
                 }
                 if let error = monitor.error { Text(error).font(.caption).foregroundStyle(.orange) }
+            } else {
+                Text("На этом устройстве PiP недоступен").font(.caption)
             }
+        }
+        .onAppear { prepare() }
+        .onDisappear { monitor.detach(source) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            prepare()
+        }
+    }
+
+    private func prepare() {
+        if compact && automatic && !monitor.active && !mine {
+            monitor.begin(chain, source: source, manual: false, auto: true)
         }
     }
 }
 
 private struct ForgePreview: UIViewRepresentable {
     let monitor: ForgePiP
+    let source: UUID
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+        var ready: ((AVSampleBufferDisplayLayer) -> Void)?
+        override func didMoveToWindow() { super.didMoveToWindow(); connect() }
+        override func layoutSubviews() { super.layoutSubviews(); connect() }
+        private func connect() {
+            guard window != nil, !bounds.isEmpty, let screen = layer as? AVSampleBufferDisplayLayer else { return }
+            ready?(screen)
+        }
     }
     func makeUIView(context: Context) -> Surface {
         let view = Surface()
-        monitor.attach(view.layer as! AVSampleBufferDisplayLayer)
+        view.ready = { [weak monitor, source] screen in monitor?.attach(screen, source: source) }
         return view
     }
     func updateUIView(_ uiView: Surface, context: Context) {}
 }
 
-// PiP displays the runner's progress. BackgroundBuild owns the job, including expiration.
 @MainActor
 private final class ForgePiP: NSObject, ObservableObject, AVPictureInPictureControllerDelegate,
                               AVPictureInPictureSampleBufferPlaybackDelegate {
     static let shared = ForgePiP()
-    @Published private(set) var open = false
+    @Published private(set) var owner: UUID?
+    @Published private(set) var active = false
+    @Published private(set) var status = ""
     @Published private(set) var error: String?
     private weak var runner: ChainRunner?
     private var controller: AVPictureInPictureController?
     private var layer: AVSampleBufferDisplayLayer?
     private var ticker: Task<Void, Never>?
     private var paused = false
-    private var activated = false
+    private var auto = false
+    private var starting = false
+    private var manual = false
+    private var deadline: TimeInterval = 0
     private var previous: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
 
-    func begin(_ chain: ChainRunner) {
-        guard chain.running, !open else { return }
+    func begin(_ chain: ChainRunner, source: UUID, manual: Bool, auto: Bool) {
+        guard chain.running, !active, !starting, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if owner != nil && owner != source { close() }
+        self.auto = auto
+        self.manual = manual
+        self.paused = false
         error = nil
+        status = "Подготовка видео…"
+        deadline = ProcessInfo.processInfo.systemUptime + 10
+        if owner == source {
+            controller?.canStartPictureInPictureAutomaticallyFromInline = auto
+            controller?.invalidatePlaybackState()
+            update()
+            return
+        }
         let session = AVAudioSession.sharedInstance()
         previous = (session.category, session.mode, session.categoryOptions)
         do {
             try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
             try session.setActive(true)
-            activated = true
         } catch {
-            close()
-            self.error = error.localizedDescription
+            fail("Аудиосессия PiP: " + error.localizedDescription)
             return
         }
         runner = chain
-        paused = false
-        open = true
+        owner = source
+        RunJournal.app("PiP: prepare auto=\(auto) manual=\(manual)")
         ticker = Task { [weak self] in
-            var requested = false
-            var ticks = 0
-            while !Task.isCancelled, let self {
-                guard let run = self.runner, run.running else { self.close(); return }
-                if !self.paused, let screen = self.layer {
-                    self.draw(ForgeFrame(run), on: screen)
-                }
-                if !requested, let pip = self.controller, pip.isPictureInPicturePossible {
-                    requested = true
-                    pip.startPictureInPicture()
-                }
-                if ticks >= 40 && self.controller?.isPictureInPictureActive != true {
-                    self.close()
-                    self.error = "iOS не открыла окно. Повтори попытку на экране сборки."
-                    return
-                }
-                ticks += 1
-                try? await Task.sleep(nanoseconds: self.controller?.isPictureInPictureActive == true ? 1_000_000_000 : 200_000_000)
+            while !Task.isCancelled, let self, self.owner == source {
+                self.update()
+                let fast = self.manual || self.starting || self.controller?.isPictureInPicturePossible != true
+                try? await Task.sleep(nanoseconds: fast && !self.active ? 200_000_000 : 1_000_000_000)
             }
         }
     }
 
-    func attach(_ screen: AVSampleBufferDisplayLayer) {
-        guard open, controller == nil else { return }
+    func attach(_ screen: AVSampleBufferDisplayLayer, source: UUID) {
+        guard owner == source, screen !== layer, !active, !starting else { return }
+        controller?.delegate = nil
         layer = screen
         screen.videoGravity = .resizeAspect
-        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: screen, playbackDelegate: self)
-        controller = AVPictureInPictureController(contentSource: source)
-        controller?.requiresLinearPlayback = true
-        controller?.delegate = self
+        let content = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: screen, playbackDelegate: self)
+        let pip = AVPictureInPictureController(contentSource: content)
+        controller = pip
+        pip.requiresLinearPlayback = true
+        pip.canStartPictureInPictureAutomaticallyFromInline = auto
+        pip.delegate = self
+        pip.invalidatePlaybackState()
+        RunJournal.app("PiP: inline layer attached")
     }
 
-    func close() {
+    private func update() {
+        guard let run = runner, run.running else { close(); return }
+        if let screen = layer, !paused {
+            if screen.sampleBufferRenderer.status == .failed {
+                fail(screen.sampleBufferRenderer.error?.localizedDescription ?? "Ошибка видеопотока PiP")
+                return
+            }
+            draw(ForgeFrame(run), on: screen)
+        }
+        guard !active else { return }
+        let foreground = UIApplication.shared.applicationState == .active
+        if !starting, let pip = controller, pip.isPictureInPicturePossible {
+            if manual && foreground {
+                starting = true
+                status = "Открытие PiP…"
+                RunJournal.app("PiP: manual start")
+                pip.startPictureInPicture()
+            } else if !manual && status != "Готово к сворачиванию" {
+                status = "Готово к сворачиванию"
+                RunJournal.app("PiP: ready")
+            }
+            return
+        }
+        if foreground && ProcessInfo.processInfo.systemUptime > deadline {
+            fail(layer == nil ? "Экран PiP не подключён" : "iOS не открыла PiP. Нажми «Открыть PiP» ещё раз.")
+        }
+    }
+
+    func disableAuto(_ source: UUID) {
+        guard owner == source else { return }
+        auto = false
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false
+        if !active && !starting { close() }
+    }
+
+    func detach(_ source: UUID) {
+        if owner == source && !active && !starting && UIApplication.shared.applicationState == .active { close() }
+    }
+
+    func stop() {
+        if let pip = controller, pip.isPictureInPictureActive { pip.stopPictureInPicture() }
+        else { close() }
+    }
+
+    private func fail(_ message: String) {
+        RunJournal.app("PiP: " + message)
+        close()
+        error = message
+    }
+
+    private func close() {
         ticker?.cancel()
         ticker = nil
         controller?.delegate = nil
@@ -157,21 +248,48 @@ private final class ForgePiP: NSObject, ObservableObject, AVPictureInPictureCont
         layer?.sampleBufferRenderer.flush()
         layer = nil
         runner = nil
-        open = false
-        let session = AVAudioSession.sharedInstance()
-        if activated { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
-        if let old = previous { try? session.setCategory(old.0, mode: old.1, options: old.2) }
-        previous = nil
-        activated = false
+        owner = nil
+        starting = false
+        active = false
+        manual = false
+        if let old = previous {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            try? session.setCategory(old.0, mode: old.1, options: old.2)
+            previous = nil
+        }
     }
 
+    func pictureInPictureControllerWillStartPictureInPicture(_ pip: AVPictureInPictureController) {
+        guard pip === controller else { return }
+        starting = true
+        deadline = ProcessInfo.processInfo.systemUptime + 10
+        RunJournal.app("PiP: starting")
+    }
+    func pictureInPictureControllerDidStartPictureInPicture(_ pip: AVPictureInPictureController) {
+        guard pip === controller else { return }
+        starting = false
+        manual = false
+        active = true
+        status = "Окно открыто"
+        RunJournal.app("PiP: active")
+    }
     func pictureInPictureControllerDidStopPictureInPicture(_ pip: AVPictureInPictureController) {
-        if pip === controller { close() }
+        guard pip === controller else { return }
+        RunJournal.app("PiP: stopped")
+        if auto && runner?.running == true && (layer?.delegate as? UIView)?.window != nil {
+            active = false
+            starting = false
+            paused = false
+            deadline = ProcessInfo.processInfo.systemUptime + 10
+            status = "Подготовка видео…"
+            pip.invalidatePlaybackState()
+        } else { close() }
     }
     func pictureInPictureController(_ pip: AVPictureInPictureController, failedToStartPictureInPictureWithError failure: Error) {
         guard pip === controller else { return }
-        close()
-        error = failure.localizedDescription
+        let e = failure as NSError
+        fail("PiP: \(e.domain) \(e.code) — \(e.localizedDescription)")
     }
     func pictureInPictureController(_ pip: AVPictureInPictureController, setPlaying playing: Bool) {
         paused = !playing

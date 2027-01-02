@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.17"
+VERSION = "0.16.18"
 
 
 def replace_once(path, old, new):
@@ -495,8 +495,26 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
         if chain.running, let c = BuildClock.shaderCounter(chain.stageText), c.total > 0 {
             return ForgeRules.fraction(Double(c.done) / Double(c.total))
         }""")
-    replace_once(screen, "                Toggle(isOn: Binding(get: { gentleBg }", """                ForgePiPControls(chain: chain, compact: true)
-                Toggle(isOn: Binding(get: { gentleBg }""")
+    replace_once(screen, "                        ring(now: now)", """                        if chain.running { ForgePiPControls(chain: chain, compact: true) }
+                        ring(now: now)""")
+    # Report real shader progress at sufficient resolution for large games.
+    bg = app/"Build/BackgroundBuild.swift"
+    replace_once(bg, "private static let units: Int64 = 10_000", "private static let units: Int64 = 1_000_000")
+    replace_once(bg, "        let rawStage = snap.text.isEmpty ? String(localized: \"Démarrage\") : snap.text", r'''        let rawStage: String
+        if let counter = BuildClock.shaderCounter(snap.text), counter.total > 0 {
+            rawStage = "Шейдеры \(counter.done)/\(counter.total)"
+        } else {
+            rawStage = snap.text.isEmpty ? String(localized: "Démarrage") : snap.text
+        }''')
+    replace_once(bg, """        let end = Self.stageEndUnits(index: snap.stageIndex, count: snap.stageCount)
+        var next = max(lastUnits, real)
+        if next == lastUnits, Date().timeIntervalSince(lastAdvance) >= 3, lastUnits + 1 < end { next = lastUnits + 1 }""",
+                 "        let next = max(lastUnits, real)")
+    replace_once(bg, "        let action = state.expired(id: id,", r'''        RunJournal.app("BG: истёк срок фоновой задачи, этап \(snap?.stageIndex ?? 0), нагрев \(BuildHeat.state), остановка запрошена \(stopAlready)")
+        let action = state.expired(id: id,''')
+    replace_once(app/"Engine/ChainRunner.swift", "        endedAutoResumes = BackgroundBuild.shared.end(success: success)",
+                 r'''        RunJournal.app("BG: сборка завершена, код \(lastRC ?? -1), этап \(stageIndex), запрос остановки \(stopRequest)")
+        endedAutoResumes = BackgroundBuild.shared.end(success: success)''')
     build = app/"Build/BuildView.swift"
     for view in (build, library_view, root):
         replace_once(view, "    @State private var pickFolder = false",

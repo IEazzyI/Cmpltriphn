@@ -30,6 +30,7 @@ def verify(path):
               == (ID, "NXForgeGG", VERSION), "Unexpected application identity")
         check(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"] == ["nxforge"], "Callback collision")
         check(all(i.startswith(ID+".") for i in info["BGTaskSchedulerPermittedIdentifiers"]), "Background IDs")
+        check({"audio", "processing"}.issubset(info.get("UIBackgroundModes", [])), "PiP or background processing missing")
         for rel in (info["CFBundleExecutable"], "host-prebuilt.dylib",
                     "Frameworks/RyujinxShaderBridge.framework/RyujinxShaderBridge",
                     "Frameworks/OpenSSL.framework/OpenSSL", "ru.lproj/Localizable.strings", "Licenses/LICENSE"):
