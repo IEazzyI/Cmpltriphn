@@ -3,7 +3,8 @@
 static U32 event_type(State *,U32);
 static ForgeBuffer transfers[Slots];
 static U32 service_name(const U32 name[2]) {
-    static const struct { char name[8]; U32 type; } table[]={
+    // Local strings include a terminator. SM compares exactly eight wire bytes.
+    static const struct { char name[9]; U32 type; } table[]={
         {"vi:u",ViRoot},{"nvdrv",NvDriver},{"audren:u",RenderManager},
         {"set",SysLanguage},{"acc:u0",LocalAccount},{"csrng",RandomService}
     };

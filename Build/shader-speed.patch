@@ -1,0 +1,225 @@
+diff --git a/crates/ibuilder-pipeline/src/sys/qos.rs b/crates/ibuilder-pipeline/src/sys/qos.rs
+index f391bd1..4c16ff4 100644
+--- a/crates/ibuilder-pipeline/src/sys/qos.rs
++++ b/crates/ibuilder-pipeline/src/sys/qos.rs
+@@ -76,7 +76,22 @@ fn sysctlbyname(
+     })
+ }
+
++thread_local! {
++    static FORGE_SHADER: Cell<bool> = const { Cell::new(false) };
++}
++pub static FORGE_LOW_POWER: AtomicBool = AtomicBool::new(false);
++
++pub fn forge_shader_worker() {
++    FORGE_SHADER.with(|flag| flag.set(true));
++    lower_worker_qos();
++}
++
+ fn cool_qos_class() -> u32 {
++    if cfg!(target_os = "ios") && THERMAL_STATE.load(Ordering::Relaxed) == 1
++        && FORGE_SHADER.with(Cell::get) && !FORGE_LOW_POWER.load(Ordering::Relaxed)
++    {
++        return QOS_CLASS_DEFAULT;
++    }
+     if cfg!(target_os = "macos") || THERMAL_STATE.load(Ordering::Relaxed) == 0 {
+         QOS_CLASS_USER_INITIATED
+     } else {
+@@ -264,7 +279,7 @@ pub fn log_line(stage: u32) -> Option<String> {
+             } else {
+                 "utility QoS"
+             };
+-            format!("stage {stage}: worker threads at {cls} (build mode Cool: P-cores when cool, utility when warm)")
++            format!("stage {stage}: worker threads at {cls} (build mode Cool: P-cores when cool, normal shader priority when warm, utility when hot)")
+         }
+     })
+ }
+diff --git a/crates/ibuilder-pipeline/src/thermal.rs b/crates/ibuilder-pipeline/src/thermal.rs
+index 91e3765..253576d 100644
+--- a/crates/ibuilder-pipeline/src/thermal.rs
++++ b/crates/ibuilder-pipeline/src/thermal.rs
+@@ -153,6 +153,7 @@ pub fn read(&self) -> (u8, bool) {
+         if st.at.is_none() || now - st.at.unwrap() >= poll {
+             st.at = Some(now);
+             st.value = read_thermal(&self.path);
++            crate::sys::qos::FORGE_LOW_POWER.store(st.value.1, Ordering::Relaxed);
+             crate::sys::qos::set_thermal_state(st.value.0);
+             self.reads.fetch_add(1, Ordering::SeqCst);
+         }
+diff --git a/crates/ibuilder-shaderbuild/src/build.rs b/crates/ibuilder-shaderbuild/src/build.rs
+index a7d7c06..b7de123 100644
+--- a/crates/ibuilder-shaderbuild/src/build.rs
++++ b/crates/ibuilder-shaderbuild/src/build.rs
+@@ -472,51 +472,84 @@ fn drop(&mut self) {
+     }
+ }
+
++type ForgeTranslation = Arc<(String, ibuilder_shader::tools::MemXlateItem)>;
++
+ struct XlateDedupCache {
+-    entries: HashMap<[u8; 32], (String, ibuilder_shader::tools::MemXlateItem)>,
++    entries: HashMap<[u8; 32], ForgeTranslation>,
++    fifo: VecDeque<([u8; 32], usize)>,
+     bytes: usize,
+ }
+
+ impl XlateDedupCache {
+-    const MAX_ENTRIES: usize = 4096;
++    // Charge the hash table, FIFO, key and Arc even for an empty result.
++    const OVERHEAD: usize = 512;
+     const MAX_BYTES: usize = 48 * 1024 * 1024;
+
+     fn new() -> Self {
+-        Self {
+-            entries: HashMap::new(),
+-            bytes: 0,
+-        }
++        Self { entries: HashMap::new(), fifo: VecDeque::new(), bytes: 0 }
+     }
+
+-    fn get(&self, hash: &[u8; 32], key: &str) -> Option<ibuilder_shader::tools::MemXlateItem> {
+-        let (orig_key, item) = self.entries.get(hash)?;
+-        let mut cloned = item.clone();
+-        if orig_key != key
+-            && let Ok(mut v) = serde_json::from_slice::<Value>(&cloned.res_json)
+-            && let Some(obj) = v.as_object_mut()
+-        {
+-            obj.insert("key".into(), Value::String(key.to_string()));
+-            if let Ok(bytes) = serde_json::to_vec(&v) {
+-                cloned.res_json = bytes;
+-            }
+-        }
+-        Some(cloned)
++    // The mutex protects only the index. Copy and retag each hit after unlocking.
++    fn retag(entry: &ForgeTranslation, key: &str) -> Option<ibuilder_shader::tools::MemXlateItem> {
++        let (orig_key, item) = entry.as_ref();
++        if orig_key == key { return Some(item.clone()); }
++        let mut v: Value = serde_json::from_slice(&item.res_json).ok()?;
++        v.as_object_mut()?.insert("key".into(), Value::String(key.to_string()));
++        Some(ibuilder_shader::tools::MemXlateItem {
++            spv: item.spv.clone(),
++            reader_spv: item.reader_spv.clone(),
++            res_json: serde_json::to_vec(&v).ok()?,
++        })
+     }
+
+-    fn insert(&mut self, hash: [u8; 32], key: String, item: ibuilder_shader::tools::MemXlateItem) {
+-        if self.entries.contains_key(&hash) || self.entries.len() >= Self::MAX_ENTRIES {
+-            return;
+-        }
+-        let item_bytes =
+-            item.spv.len() + item.reader_spv.as_ref().map_or(0, Vec::len) + item.res_json.len();
+-        if self.bytes.saturating_add(item_bytes) > Self::MAX_BYTES {
+-            return;
++    fn size(item: &ibuilder_shader::tools::MemXlateItem) -> usize {
++        item.spv.len() + item.reader_spv.as_ref().map_or(0, Vec::len) + item.res_json.len()
++    }
++
++    fn insert(&mut self, hash: [u8; 32], entry: ForgeTranslation) {
++        let bytes = Self::size(&entry.1) + entry.0.capacity() + Self::OVERHEAD;
++        if bytes > Self::MAX_BYTES || self.entries.contains_key(&hash) { return; }
++        while self.bytes + bytes > Self::MAX_BYTES {
++            let Some((old, n)) = self.fifo.pop_front() else { return };
++            self.entries.remove(&old);
++            self.bytes -= n;
+         }
+-        self.bytes += item_bytes;
+-        self.entries.insert(hash, (key, item));
++        self.bytes += bytes;
++        self.fifo.push_back((hash, bytes));
++        self.entries.insert(hash, entry);
+     }
+ }
+
++#[test]
++fn forge_shader_speed_cache() {
++    let mut cache = XlateDedupCache::new();
++    let mut item = ibuilder_shader::tools::MemXlateItem::default();
++    item.res_json = br#"{"key":"original","v":3}"#.to_vec();
++    item.spv = vec![1, 2, 3];
++    let entry = Arc::new(("original".to_string(), item));
++    for n in 0..65363usize {
++        let mut h = [0; 32];
++        h[..4].copy_from_slice(&(n as u32).to_le_bytes());
++        cache.insert(h, entry.clone());
++        cache.insert(h, entry.clone());
++    }
++    assert_eq!(cache.entries.len(), 65363);
++    assert!(cache.entries.contains_key(&[0; 32]));
++    assert_eq!(cache.bytes, 65363 * (XlateDedupCache::size(&entry.1) + entry.0.capacity() + XlateDedupCache::OVERHEAD));
++    let other = XlateDedupCache::retag(&entry, "other").unwrap();
++    assert_eq!(other.spv, entry.1.spv);
++    assert_eq!(serde_json::from_slice::<Value>(&other.res_json).unwrap()["key"], "other");
++    assert_eq!(entry.1.res_json, br#"{"key":"original","v":3}"#);
++    let mut big = ibuilder_shader::tools::MemXlateItem::default();
++    big.spv = vec![0; 1024 * 1024];
++    let big = Arc::new(("large".to_string(), big));
++    for i in 1..=50 { cache.insert([i; 32], big.clone()); }
++    assert_eq!(cache.entries.len(), 47);
++    assert!(cache.bytes <= XlateDedupCache::MAX_BYTES);
++    assert!(!cache.entries.contains_key(&[3; 32]));
++    assert!(cache.entries.contains_key(&[50; 32]));
++}
++
+ fn xlate_dedup_hash(job: &serde_json::Map<String, Value>, code: &[u8]) -> [u8; 32] {
+     let mut norm = serde_json::Map::with_capacity(job.len());
+     for (k, v) in job {
+@@ -937,20 +970,18 @@ fn translate_group(sh: &Shared, id: usize, keys: &[&str]) -> Group {
+         if in_mem {
+             let mut dedup_hashes: HashMap<&str, [u8; 32]> = HashMap::with_capacity(order.len());
+             let mut uncached: Vec<&str> = Vec::with_capacity(order.len());
+-            {
+-                let cache = sh.xlate_dedup.lock().unwrap();
+-                for &k in &order {
+-                    if let Some(code) = codes.get(k) {
+-                        let h = xlate_dedup_hash(&jobs[k].0, code);
+-                        if let Some(item) = cache.get(&h, k) {
+-                            mem_items.insert(k.to_string(), item);
+-                            sh.xlate_dedup_hits.fetch_add(1, Ordering::Relaxed);
+-                            continue;
+-                        }
+-                        dedup_hashes.insert(k, h);
++            for &k in &order {
++                if let Some(code) = codes.get(k) {
++                    let h = xlate_dedup_hash(&jobs[k].0, code);
++                    let cached = sh.xlate_dedup.lock().unwrap().entries.get(&h).cloned();
++                    if let Some(item) = cached.as_ref().and_then(|e| XlateDedupCache::retag(e, k)) {
++                        mem_items.insert(k.to_string(), item);
++                        sh.xlate_dedup_hits.fetch_add(1, Ordering::Relaxed);
++                        continue;
+                     }
+-                    uncached.push(k);
++                    dedup_hashes.insert(k, h);
+                 }
++                uncached.push(k);
+             }
+             if !uncached.is_empty() {
+                 let text = format!(
+@@ -967,12 +998,12 @@ fn translate_group(sh: &Shared, id: usize, keys: &[&str]) -> Group {
+                     .collect();
+                 if let Some(mx) = sh.tools.xlate_mem(&text, &code_refs) {
+                     parse_xlate_errors(&mx.stderr, &mut xerr);
+-                    {
+-                        let mut cache = sh.xlate_dedup.lock().unwrap();
+-                        for (k, item) in &mx.items {
+-                            if let Some(&h) = dedup_hashes.get(k.as_str()) {
+-                                cache.insert(h, k.clone(), item.clone());
+-                            }
++                    for (k, item) in &mx.items {
++                        if let Some(&h) = dedup_hashes.get(k.as_str())
++                            && XlateDedupCache::size(item) <= XlateDedupCache::MAX_BYTES
++                        {
++                            let entry = Arc::new((k.clone(), item.clone()));
++                            sh.xlate_dedup.lock().unwrap().insert(h, entry);
+                         }
+                     }
+                     mem_items.extend(mx.items);
+@@ -1833,7 +1864,7 @@ pub fn build(o: &BuildOptions, env: &BuildEnv) -> Result<BuildReport, String> {
+                 .name(format!("shaderbuild-{i}"))
+                 .stack_size(WORKER_STACK)
+                 .spawn_scoped(s, move || {
+-                    ibuilder_pipeline::sys::qos::lower_worker_qos();
++                    ibuilder_pipeline::sys::qos::forge_shader_worker();
+                     let _break = BreakOnPanic(sched);
+                     while let Some(taken) = sched.take(shared) {
+                         let keys: Vec<&str> = taken.iter().map(|&m| misses[m].as_str()).collect();

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ID = "com.ieazzyi.nxforge"
-VERSION = "0.16.14"
+VERSION = "0.16.17"
 
 
 def replace_once(path, old, new):
@@ -178,6 +178,7 @@ def port_native(base):
 
 
 def native(base):
+    subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/shader-speed.patch")], cwd=base, check=True)
     port_native(base)
     subprocess.run(["patch", "-p1", "-i", str(ROOT/"Build/nro.patch")], cwd=base, check=True)
     shutil.copyfile(ROOT/"Build/nro.rs", base/"crates/ibuilder-pipeline/src/nro.rs")
@@ -411,6 +412,9 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
     replace_once(project, 'iOS: "17.0"', 'iOS: "26.0"')
     info = app/"Support/Info.plist"
     plist = plistlib.loads(info.read_bytes())
+    modes = plist.setdefault("UIBackgroundModes", [])
+    if "audio" not in modes:
+        modes.append("audio")
     plist.update(CFBundleName="NXForgeGG", CFBundleDisplayName="NXForgeGG", MinimumOSVersion="26.0",
                  IBNXReportEmail="", CFBundleDevelopmentRegion="ru")
     plist["CFBundleLocalizations"].insert(0, "ru")
@@ -486,6 +490,13 @@ BOOL ForgeInstallControls(void * _Nonnull pad, NSString * _Nullable gameID, NSSt
                     continue
                 }
                 guard let adopted = TemporaryImportCleanup.adopt(url)""")
+    screen = app/"Build/BuildScreen.swift"
+    replace_once(screen, "        if finishedOK { return 1 }", """        if finishedOK { return 1 }
+        if chain.running, let c = BuildClock.shaderCounter(chain.stageText), c.total > 0 {
+            return ForgeRules.fraction(Double(c.done) / Double(c.total))
+        }""")
+    replace_once(screen, "                Toggle(isOn: Binding(get: { gentleBg }", """                ForgePiPControls(chain: chain, compact: true)
+                Toggle(isOn: Binding(get: { gentleBg }""")
     build = app/"Build/BuildView.swift"
     for view in (build, library_view, root):
         replace_once(view, "    @State private var pickFolder = false",

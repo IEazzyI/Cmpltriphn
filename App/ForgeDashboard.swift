@@ -339,12 +339,13 @@ private struct ForgeRunCard: View {
             }
             if let name = chain.currentContainer { Text(name).font(.footnote).lineLimit(2) }
             if chain.running {
-                let f = ForgeRules.fraction(chain.stageFraction)
+                let f = chain.forgeDisplayFraction
                 if chain.stageCount > 0 {
                     ReactorGauge(fraction:f, value:f.formatted(.percent.precision(.fractionLength(0))), caption:"Этап \(chain.stageIndex) из \(chain.stageCount)",large:true)
                         .frame(maxWidth:.infinity)
                 } else { ProgressView() }
                 Text(ForgeRussian.display(chain.stageText)).font(.footnote).foregroundStyle(.secondary)
+                ForgePiPControls(chain: chain)
                 HStack {
                     Button("Пауза") { chain.stop(cancel: false) }.disabled(chain.stopRequest > 0)
                     Spacer()

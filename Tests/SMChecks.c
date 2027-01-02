@@ -367,6 +367,13 @@ static void check_display(U32 sm) {
     assert(!call(Close,display) && !call(Close,vi));
 }
 static void check_render(U32 sm) {
+    U32 name[2];
+    memcpy(name,"audren:u",8);
+    assert(service_name(name)==RenderManager);
+    memcpy(name,"audren:x",8);
+    assert(!service_name(name));
+    memcpy(name,"vi:u\0\0\0x",8);
+    assert(!service_name(name));
     U32 manager=get_service(sm,"audren:u");
     U32 config[13]={48000,240,2,0,1,1,[12]=0x31564552};
     request(4,1,0,0,0);tls[1]=21;
